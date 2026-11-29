@@ -1,0 +1,30 @@
+# Pacote do HA: cria notify.painel_quarto (o porta-retrato vira destino de notificação).
+# HA package: creates notify.painel_quarto (the frame becomes a notification target).
+#
+# Copie para /config/packages/ (com packages ativado no configuration.yaml) e rode "rest.reload".
+# Copy to /config/packages/ (packages enabled in configuration.yaml) and call "rest.reload".
+#
+# O nome do host aparece na página do add-on ("Hostname"). Instalado deste repositório ele é
+# "<hash>-spf-frame"; como add-on local é "local-spf-frame".
+# The hostname is shown on the add-on page ("Hostname"): "<hash>-spf-frame" when installed from this
+# repository, "local-spf-frame" as a local add-on.
+#
+# Uso / usage:
+#   - action: notify.painel_quarto
+#     data:
+#       title: "☕ Café pronto"          # opcional; emoji no começo vira o ícone / leading emoji → icon
+#       message: "A cafeteira terminou."
+#       data:                           # opcional / optional
+#         icone: mdi:coffee
+#         cor: azul                     # azul (padrão), verde, ciano, roxo, rosa, laranja, amarelo, vermelho, #RRGGBB
+#         segundos: 60
+notify:
+  - platform: rest
+    name: painel_quarto
+    resource: http://local-spf-frame:8099/api/notify
+    method: POST_JSON
+    title_param_name: title
+    message_param_name: message
+    timeout: 5
+    data_template:
+      data: "{{ (data if data is defined and data is mapping else {}) | to_json }}"

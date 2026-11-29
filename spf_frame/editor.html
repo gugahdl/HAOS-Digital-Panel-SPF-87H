@@ -1,0 +1,1009 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel do quarto</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --text: #1c1f24; --muted: #6b7280; --line: #e3e6ea;
+    --accent: #0a84d0; --accent-text: #ffffff; --ok: #1f9d55; --err: #d93838; --input: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111418; --card: #1c2027; --text: #e8eaed; --muted: #9aa3ad; --line: #2c323b;
+      --accent: #40aaff; --accent-text: #0b1016; --ok: #4cc77d; --err: #f06a6a; --input: #151920;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 12px;
+           padding: 12px 16px; background: var(--card); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  #status { font-size: 13px; color: var(--muted); }
+  #status.ok { color: var(--ok); } #status.err { color: var(--err); }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
+         grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 980px) {
+    main { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; }
+    .preview { position: sticky; top: 72px; grid-row: span 6; }
+  }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; letter-spacing: .02em; }
+  .preview img { display: block; margin: 0 auto; max-width: 100%; max-height: 72vh;
+                 border-radius: 8px; background: #0d1016; }
+  select { width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px;
+           border: 1px solid var(--line); background: var(--input); color: var(--text); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  button { font: inherit; border-radius: 8px; padding: 9px 16px; cursor: pointer;
+           border: 1px solid var(--line); background: var(--input); color: var(--text); }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .55; cursor: default; }
+  .hint { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
+  h3.sub { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+           margin: 18px 0 8px; font-weight: 600; }
+  pre.code { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+             font-size: 12.5px; overflow-x: auto; margin: 8px 0 12px; }
+  #nt_test { margin-top: 10px; }
+  label.f { display: block; margin-bottom: 12px; }
+  label.f > span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  input[type=text], input[type=number], textarea {
+    width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--input); color: var(--text); }
+  textarea { min-height: 72px; resize: vertical; }
+  .ent-info { font-size: 12px; color: var(--muted); margin-top: 3px; min-height: 1em;
+              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ent-info.bad { color: var(--err); }
+  .slot { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 4px; }
+  .slot-title { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 8px;
+                text-transform: uppercase; letter-spacing: .05em; }
+  .grid3 { display: grid; gap: 4px 10px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .grid3 label.f { margin-bottom: 4px; }
+  .checks { display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .checks label { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 8px;
+                  border: 1px solid var(--line); min-width: 0; }
+  .checks label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .checks small { color: var(--muted); margin-left: auto; flex-shrink: 0; }
+  .prow { display: flex; gap: 6px; align-items: center; padding: 6px 8px; margin-bottom: 6px;
+          border: 1px solid var(--line); border-radius: 8px; }
+  .prow .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
+  .prow .dot.home { background: var(--ok); }
+  .prow .pwho { flex: 1; min-width: 0; }
+  .prow .pwho small { display: block; font-size: 11.5px; color: var(--muted); overflow: hidden;
+                      text-overflow: ellipsis; white-space: nowrap; }
+  .prow input { padding: 6px 8px; }
+  .prow button { padding: 6px 10px; flex-shrink: 0; }
+  #people_add { margin-top: 2px; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tabs button.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent);
+                        font-weight: 600; }
+  .tabs button.ghost { border-style: dashed; }
+  .page-label { font-size: 12px; font-weight: 600; color: var(--accent); margin-left: 6px; }
+  /* disposição: cada linha da tela é uma faixa com os blocos lado a lado */
+  .lrow { border: 1px solid var(--line); border-radius: 10px; padding: 8px; margin-bottom: 8px; }
+  .lrow-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .lrow-head b { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em;
+                 flex: 1; }
+  .lrow-head .warn { color: var(--err); font-size: 11.5px; font-weight: 500; text-transform: none;
+                     letter-spacing: 0; }
+  .lrow-blocks { display: flex; gap: 6px; }
+  .chip { flex: 1 1 0; min-width: 0; display: flex; gap: 4px; align-items: center; padding: 4px;
+          border-radius: 8px; border: 2px solid var(--line); background: var(--bg); }
+  .chip.wide { flex-grow: 1.6; }
+  .chip.sel { border-color: var(--accent); }
+  .chip.over { opacity: .45; border-style: dashed; }
+  .chip select { padding: 6px 4px; min-width: 0; }
+  .sm { padding: 4px 9px; font-size: 13px; line-height: 1.2; }
+  .icon-btn { padding: 4px 8px; font-size: 14px; line-height: 1.2; min-width: 32px; }
+  .movebar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px -6px 10px;
+             padding: 6px; position: sticky; bottom: 0; z-index: 1; background: var(--card);
+             border-radius: 8px; }
+  .movebar span { font-size: 13px; color: var(--muted); }
+  .sens-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 6px 8px;
+              margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Painel do quarto</h1>
+  <span id="status">carregando…</span>
+</header>
+
+<main>
+  <section class="card preview">
+    <h2>Prévia</h2>
+    <img id="img" alt="Prévia da tela do Painel do quarto" src="preview.jpg">
+    <p class="hint" id="radarState"></p>
+    <div class="row">
+      <button id="btnPreview">Pré-visualizar</button>
+      <button id="btnSave" class="primary">Salvar no Painel do quarto</button>
+    </div>
+    <p class="hint">"Pré-visualizar" desenha a tela com as mudanças e os dados de agora, sem mexer no Painel do quarto.
+      "Salvar" aplica na hora.</p>
+  </section>
+
+  <section class="card">
+    <h2>Páginas</h2>
+    <div class="tabs" id="tabs"></div>
+    <p class="hint">Com mais de uma página, o Painel do quarto alterna entre elas no ritmo do
+      "intervalo" (em Geral). Os cartões abaixo editam a página selecionada; orientação, intervalo,
+      brilho e tela valem para todas. "Adicionar" começa com uma cópia da página atual.</p>
+  </section>
+
+  <section class="card">
+    <h2>Disposição da tela <span class="page-label"></span></h2>
+    <label class="f"><span>Relógio</span>
+      <select data-key="clock_style" id="clock_style">
+        <option value="big">Grande (hora grande e data embaixo)</option>
+        <option value="compact">Compacto (hora e data em 2 linhas menores)</option>
+        <option value="strip">Faixa fina (data por extenso e hora numa linha)</option>
+      </select></label>
+    <div id="lrows"></div>
+    <div class="movebar">
+      <span id="movehint">Toque num bloco para movê-lo:</span>
+      <button class="icon-btn" data-move="left" title="Para a esquerda">◀</button>
+      <button class="icon-btn" data-move="right" title="Para a direita">▶</button>
+      <button class="icon-btn" data-move="up" title="Para a linha de cima">▲</button>
+      <button class="icon-btn" data-move="down" title="Para a linha de baixo">▼</button>
+    </div>
+    <div class="row" style="margin-top:0">
+      <button id="addRow" class="sm">+ Linha</button>
+      <button id="resetRows" class="sm">Restaurar padrão</button>
+    </div>
+    <p class="hint">Cada linha da tela tem de 1 a 3 blocos lado a lado (no retrato, até 2; um 3º desce
+      para uma linha nova). A altura de cada linha é automática; Agenda/Tarefas (ou, sem ela, Sensores)
+      fica com o espaço que sobrar. Se não couber, todas as linhas encolhem um pouco.
+      A prévia atualiza sozinha ao mexer aqui.</p>
+  </section>
+
+  <section class="card">
+    <h2>Clima lá fora <span class="page-label"></span></h2>
+    <label class="f"><span>Tempo agora (temperatura, sensação, umidade)</span>
+      <input type="text" data-key="weather_entity" data-dom="weather"><div class="ent-info"></div></label>
+    <label class="f"><span>Previsão (máxima / mínima do dia)</span>
+      <input type="text" data-key="forecast_entity" data-dom="weather"><div class="ent-info"></div></label>
+    <label class="f"><span>Previsão por dia (bloco "Previsão": gráfico dos dias com chuva)</span>
+      <input type="text" data-key="daily_entity" data-dom="weather"><div class="ent-info"></div></label>
+    <div class="checks">
+      <label><input type="checkbox" data-key="forecast_rooms"><span>Mostrar os cômodos (cartão Em casa) no bloco Previsão</span></label>
+    </div>
+    <p class="hint">O bloco "Previsão" mostra o tempo de agora e, por dia, ícone, máxima/mínima em gráfico e
+      chuva (mm e chance %), como o weather-chart-card. O "Clima" continua existindo, mais compacto.
+      Com a opção acima, quarto, umidade e externa aparecem dentro da Previsão (dá para tirar o cartão
+      Em casa e ganhar espaço).</p>
+  </section>
+
+  <section class="card">
+    <h2>Energia <span class="page-label"></span></h2>
+    <label class="f"><span>Potência total da casa (cabeçalho)</span>
+      <input type="text" data-key="power_entity" data-dom="sensor"><div class="ent-info"></div></label>
+    <div class="grid3">
+      <label class="f"><span>Consumo de hoje (casa)</span>
+        <input type="text" data-key="energy_today_entity" data-dom="sensor"><div class="ent-info"></div></label>
+      <label class="f"><span>Tarifa R$/kWh (vazio = sem R$)</span>
+        <input type="text" data-key="tariff_entity" data-dom="input_number,sensor"><div class="ent-info"></div></label>
+    </div>
+    <div id="devices"></div>
+    <p class="hint">Até 6 aparelhos. Do 4º em diante, o bloco usa 2 colunas quando é largo
+      (Energia sozinha na linha, ou no retrato); se a coluna ficar apertada, mostra só a potência.
+      Num bloco estreito aparecem os que couberem.</p>
+  </section>
+
+  <section class="card">
+    <h2>Em casa <span class="page-label"></span></h2>
+    <div id="rooms"></div>
+  </section>
+
+  <section class="card">
+    <h2>Pessoas <span class="page-label"></span></h2>
+    <div class="checks" style="margin-bottom:10px">
+      <label><input type="checkbox" data-key="people_only_home"><span>Mostrar só quem está em casa</span></label>
+    </div>
+    <div id="people"></div>
+    <select id="people_add"></select>
+    <p class="hint">Escolha quem aparece e em que ordem (no Painel do quarto, quem está em casa vem
+      primeiro). O apelido é opcional: vazio = primeiro nome da pessoa. Também dá para usar o
+      celular de alguém que não tem pessoa no HA. Lista vazia = todas as pessoas com rastreador.</p>
+  </section>
+
+  <section class="card">
+    <h2>Agenda / Tarefas <span class="page-label"></span></h2>
+    <label class="f"><span>O bloco de baixo mostra</span>
+      <select data-key="agenda_mode" id="agenda_mode">
+        <option value="calendar">Calendário (próximos eventos)</option>
+        <option value="todo">Lista de tarefas (pendentes)</option>
+      </select></label>
+    <div id="cal_box">
+      <div class="checks" id="calendars"></div>
+      <p class="hint">Nenhuma marcada = todas as agendas.</p>
+    </div>
+    <div id="todo_box">
+      <div class="checks" id="todos"></div>
+      <p class="hint">Nenhuma marcada = todas as listas que têm itens. Tarefas com prazo vêm primeiro;
+        atrasadas aparecem em vermelho.</p>
+    </div>
+    <div class="grid3" style="margin-top:12px">
+      <label class="f"><span>Dias à frente</span>
+        <input type="number" min="1" max="31" data-key="agenda_days"></label>
+    </div>
+    <label class="f"><span>Esconder eventos/tarefas que contêm (um por linha)</span>
+      <textarea id="agenda_hide" placeholder="ex.: Orar pela"></textarea></label>
+    <label class="f"><span>Quando aparece</span>
+      <select id="ag_mode">
+        <option value="always">Sempre</option>
+        <option value="entity">Só quando alguém está no cômodo (sensor de presença/movimento)</option>
+      </select></label>
+    <div id="ag_ent_box" class="grid3">
+      <label class="f"><span>Sensor de presença (ligado / em casa = aparece)</span>
+        <input type="text" id="ag_entity" data-dom="any" placeholder="binary_sensor.quarto_movimento">
+        <div class="ent-info"></div></label>
+      <label class="f"><span>Continua aparecendo por (min) depois que o sensor desliga</span>
+        <input type="number" id="ag_hold" min="0" max="240"></label>
+    </div>
+    <p class="hint" id="ag_hint">Escondido, as outras linhas crescem (a Previsão primeiro). Se o sensor
+      ficar sem leitura, o bloco aparece.</p>
+  </section>
+
+  <section class="card">
+    <h2>Faixa de avisos</h2>
+    <p class="hint" style="margin-top:0">Ponha o bloco <b>Avisos</b> na disposição (ex.: logo abaixo do
+      relógio). Parada, a faixa mostra as informações abaixo; quando chega um aviso, ele entra por
+      cima, piscando a cada 1 s, com a barrinha do tempo que falta. Sem o bloco na disposição, a faixa
+      só aparece durante o aviso.</p>
+    <h3 class="sub">Informações paradas (até 6)</h3>
+    <div id="info_items"></div>
+    <h3 class="sub">Queda de rede</h3>
+    <div class="grid3">
+      <label class="f"><span>Entidade que indica a rede (vazio = desligado)</span>
+        <input type="text" id="net_entity" data-dom="any" placeholder="binary_sensor.internet">
+        <div class="ent-info"></div></label>
+      <label class="f"><span>Texto do aviso</span>
+        <input type="text" id="net_text" placeholder="SEM INTERNET"></label>
+    </div>
+    <p class="hint">Fica na faixa (amarelo) enquanto a entidade indicar queda: conectividade
+      <b>desligada</b> (ou "problema" <b>ligado</b>). Sem leitura (ex.: HA reiniciando) não conta.</p>
+    <h3 class="sub">Avisos das automações</h3>
+    <p class="hint" style="margin-top:0">Qualquer automação manda um aviso disparando o evento
+      <code>painel_quarto_aviso</code>:</p>
+    <pre class="code">- event: painel_quarto_aviso
+  event_data:
+    texto: Café pronto
+    icone: mdi:coffee
+    cor: azul           # padrão; amarelo e vermelho = emergências. Também: verde, ciano, roxo, rosa, laranja, #RRGGBB
+    segundos: 60        # quanto tempo fica (5 a 3600)
+    subtitulo: ""       # opcional; vazio = "às HH:MM"</pre>
+    <div class="grid3">
+      <label class="f"><span>Texto</span><input type="text" id="nt_text" value="Café pronto"></label>
+      <label class="f"><span>Ícone</span><input type="text" id="nt_icon" value="mdi:coffee"></label>
+      <label class="f"><span>Cor</span>
+        <select id="nt_color"><option>azul</option><option>verde</option><option>ciano</option>
+          <option>laranja</option><option>amarelo</option><option>vermelho</option><option>roxo</option>
+          <option>rosa</option><option>branco</option></select></label>
+    </div>
+    <button type="button" id="nt_test">Testar no Painel do quarto (15 s)</button>
+    <span class="hint" id="nt_msg"></span>
+  </section>
+
+  <section class="card">
+    <h2>Sensores <span class="page-label"></span></h2>
+    <div id="sensors"></div>
+    <p class="hint">Até 8 itens de qualquer tipo (sensor, porta, luz, ar…), com valor e unidade.
+      Nome vazio = nome da entidade. Aparece se o bloco "Sensores" estiver na disposição — bom para
+      a linha que sobra com o relógio em faixa fina.</p>
+  </section>
+
+  <section class="card">
+    <h2>Chuva (radar) <span class="page-label"></span></h2>
+    <div class="grid3" id="radar">
+      <label class="f"><span>Latitude do centro</span>
+        <input type="text" data-rk="lat" inputmode="decimal" placeholder="vazio = casa do HA"></label>
+      <label class="f"><span>Longitude do centro</span>
+        <input type="text" data-rk="lon" inputmode="decimal" placeholder="vazio = casa do HA"></label>
+      <label class="f"><span>Zoom</span>
+        <select data-rk="zoom">
+          <option value="5">5 — país</option><option value="6">6 — vários estados</option>
+          <option value="7">7 — estado</option><option value="8">8 — região (como o seu card)</option>
+          <option value="9">9 — cidade</option><option value="10">10 — mais perto</option>
+        </select></label>
+      <label class="f"><span>Período mostrado</span>
+        <select data-rk="past_minutes">
+          <option value="30">últimos 30 min</option><option value="60">última 1 h</option>
+          <option value="90">últimos 90 min</option><option value="120">últimas 2 h</option>
+        </select></label>
+      <label class="f"><span>Velocidade da animação</span>
+        <select data-rk="frame_ms">
+          <option value="300">rápida</option><option value="500">normal</option>
+          <option value="800">lenta</option><option value="1500">bem lenta</option>
+        </select></label>
+    </div>
+    <label class="f" style="margin-top:4px"><span>Quando mostrar o bloco</span>
+      <select data-rk="show" id="radar_show">
+        <option value="auto">Automático: chovendo agora ou chuva prevista</option>
+        <option value="always">Sempre</option>
+        <option value="entity">Quando uma entidade estiver ligada</option>
+      </select></label>
+    <div id="radar_auto" class="grid3">
+      <label class="f"><span>Radar: chuva a até (km da casa)</span>
+        <input type="number" min="5" max="150" data-rk="radius_km"></label>
+      <label class="f"><span>Previsão: pelo menos (mm)</span>
+        <input type="text" inputmode="decimal" data-rk="min_mm"></label>
+      <label class="f"><span>… nas próximas (horas)</span>
+        <input type="number" min="1" max="24" data-rk="hours"></label>
+      <label class="f"><span>Continuar mostrando depois (min)</span>
+        <input type="number" min="0" max="240" data-rk="hold_min"></label>
+      <label class="f"><span>Sensor de chuva agora (mm/h)</span>
+        <input type="text" data-rk="rain_entity" data-dom="sensor"><div class="ent-info"></div></label>
+    </div>
+    <div id="radar_entity">
+      <label class="f"><span>Mostrar quando esta entidade estiver ligada (on)</span>
+        <input type="text" data-rk="show_entity" data-dom="any"><div class="ent-info"></div></label>
+    </div>
+    <p class="hint" id="radar_rule_hint">Automático = aparece se: o clima de agora (cartão Clima) diz chuva,
+      <b>ou</b> o sensor de chuva marca mais de 0 mm/h, <b>ou</b> o radar mostra chuva perto da casa,
+      <b>ou</b> a previsão por hora (entidade "Previsão" do cartão Clima) soma o mínimo de mm. Sem nada
+      disso, some depois do tempo escolhido e as outras linhas crescem. A prévia sempre diz se ele estaria
+      visível e por quê.</p>
+    <div class="checks" style="margin-top:4px">
+      <label><input type="checkbox" data-rk="animate"><span>Animar no Painel do quarto</span></label>
+      <label><input type="checkbox" data-rk="labels"><span>Nomes das cidades</span></label>
+    </div>
+    <p class="hint">Radar do RainViewer (o mesmo do seu card), um quadro a cada 10 min, sobre um mapa
+      escuro. A animação roda só no Painel do quarto (a prévia mostra o quadro mais recente) e para no
+      último quadro um pouco antes de recomeçar. Acima do zoom 7 o radar é ampliado (o plano grátis do
+      RainViewer vai até o 7). Aparece se o bloco "Chuva" estiver na disposição.</p>
+  </section>
+
+  <section class="card">
+    <h2>Geral (todas as páginas)</h2>
+    <label class="f"><span>Orientação do Painel do quarto</span>
+      <select data-key="orientation">
+        <option value="landscape">Paisagem (deitado)</option>
+        <option value="landscape_flip">Paisagem invertida (de cabeça para baixo)</option>
+        <option value="portrait">Retrato (em pé)</option>
+        <option value="portrait_flip">Retrato invertido (em pé, girado para o outro lado)</option>
+      </select></label>
+    <p class="hint">No retrato o layout muda: os blocos ficam empilhados. Se a imagem aparecer de
+      cabeça para baixo, troque para a opção "invertida".</p>
+    <div class="grid3">
+      <label class="f"><span>Intervalo mínimo entre atualizações (segundos)</span>
+        <input type="number" min="2" max="600" data-key="interval"></label>
+    </div>
+    <div class="grid3">
+      <label class="f"><span>Brilho (input_number 0–100)</span>
+        <input type="text" data-key="brightness_entity" data-dom="input_number"><div class="ent-info"></div></label>
+      <label class="f"><span>Tela liga/desliga (input_boolean)</span>
+        <input type="text" data-key="screen_entity" data-dom="input_boolean"><div class="ent-info"></div></label>
+    </div>
+    <p class="hint">Os dois são criados sozinhos pelo add-on (Painel do quarto brilho / Painel do quarto tela).
+      Tela desligada = brilho mínimo + imagem preta (o Painel do quarto não apaga a luz de fundo pelo USB).</p>
+    <p class="hint">A tela redesenha assim que um sensor dela muda (no máximo uma vez a cada
+      esse intervalo) e a hora vira a cada minuto. Valores baixos deixam mais "ao vivo" e usam um
+      pouco mais de CPU do Pi.</p>
+  </section>
+</main>
+
+<datalist id="dl-weather"></datalist>
+<datalist id="dl-sensor"></datalist>
+<datalist id="dl-input_number,sensor"></datalist>
+<datalist id="dl-input_number"></datalist>
+<datalist id="dl-input_boolean"></datalist>
+<datalist id="dl-any"></datalist>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const SLOTS = 3;
+let ents = {};
+
+function status(msg, cls = "") { const s = $("#status"); s.textContent = msg; s.className = cls; }
+
+async function call(url, opt) {
+  const r = await fetch(url, opt);
+  if (!r.ok) {
+    let m = r.status + "";
+    try { m = (await r.json()).error || m; } catch (e) {}
+    throw new Error(m);
+  }
+  return (r.headers.get("content-type") || "").includes("json") ? r.json() : r.blob();
+}
+
+function entInput(dom, value, placeholder = "entidade") {
+  const wrap = document.createElement("div");
+  wrap.innerHTML = `<input type="text" data-dom="${dom}" placeholder="${placeholder}"><div class="ent-info"></div>`;
+  wrap.querySelector("input").value = value || "";
+  return wrap;
+}
+
+function slotRows(container, title, fields, values, n = SLOTS) {
+  container.innerHTML = "";
+  for (let i = 0; i < n; i++) {
+    const v = values[i] || {};
+    const slot = document.createElement("div");
+    slot.className = "slot";
+    slot.innerHTML = `<div class="slot-title">${title} ${i + 1}</div><div class="grid3"></div>`;
+    const g = $(".grid3", slot);
+    for (const [key, label, dom] of fields) {
+      const l = document.createElement("label");
+      l.className = "f";
+      l.innerHTML = `<span>${label}</span>`;
+      if (dom) {
+        const w = entInput(dom, v[key]);
+        $("input", w).dataset.field = key;
+        l.append(...w.childNodes);
+      } else {
+        const inp = document.createElement("input");
+        inp.type = "text"; inp.dataset.field = key; inp.value = v[key] || "";
+        inp.placeholder = "vazio = não mostrar";
+        l.append(inp);
+      }
+      g.append(l);
+    }
+    container.append(slot);
+  }
+}
+
+function readSlots(container) {
+  return $$(".slot", container).map(slot => {
+    const o = {};
+    $$("input[data-field]", slot).forEach(i => o[i.dataset.field] = i.value.trim());
+    return o;
+  });
+}
+
+function checks(container, domain, selected) {
+  container.innerHTML = "";
+  const list = Object.values(ents).filter(e => e.id.startsWith(domain + "."));
+  for (const e of list) {
+    const l = document.createElement("label");
+    const where = { home: "em casa", not_home: "fora", unknown: "sem rastreador", unavailable: "indisponível" };
+    const extra = domain === "person" ? (where[e.state] || e.state) : "";
+    l.innerHTML = `<input type="checkbox" value="${e.id}"><span title="${e.id}">${e.name || e.id}</span><small>${extra}</small>`;
+    $("input", l).checked = selected.includes(e.id);
+    container.append(l);
+  }
+  if (!list.length) container.innerHTML = `<p class="hint">Nenhuma entidade ${domain}.* encontrada.</p>`;
+}
+
+function fmtState(e) {
+  const n = parseFloat(e.state);
+  const v = isNaN(n) ? e.state : n.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
+  return `${e.name || e.id} — ${v}${e.unit ? " " + e.unit : ""}`;
+}
+
+function refreshInfo(inp) {
+  const info = inp.nextElementSibling;
+  if (!info || !info.classList.contains("ent-info")) return;
+  const id = inp.value.trim();
+  if (!id) { info.textContent = ""; info.className = "ent-info"; return; }
+  const e = ents[id];
+  info.textContent = e ? fmtState(e) : "entidade não encontrada";
+  info.className = "ent-info" + (e ? "" : " bad");
+}
+
+function wireInputs() {
+  $$("input[data-dom]").forEach(inp => {
+    inp.setAttribute("list", "dl-" + inp.dataset.dom);
+    inp.oninput = () => refreshInfo(inp);
+    refreshInfo(inp);
+  });
+}
+
+function fillDatalists() {
+  for (const dl of $$("datalist")) {
+    const doms = dl.id.slice(3).split(",");
+    dl.innerHTML = Object.values(ents)
+      .filter(e => doms[0] === "any" || doms.includes(e.id.split(".")[0]))
+      .map(e => `<option value="${e.id}">${(e.name || "").replace(/"/g, "&quot;")}</option>`).join("");
+  }
+}
+
+// ---- páginas: chaves que cada página pode ter diferentes (igual ao PAGE_KEYS do add-on)
+const PAGE_KEYS = ["weather_entity", "forecast_entity", "power_entity", "energy_today_entity",
+  "tariff_entity", "devices", "rooms", "people", "calendars", "agenda_days", "agenda_hide",
+  "agenda_mode", "todo_lists", "layout", "clock_style", "sensors", "radar", "daily_entity",
+  "forecast_rooms", "people_only_home", "agenda_show"];
+const MAX_PAGES = 3;
+
+// ---- disposição (igual ao render.py: BLOCK_TYPES, DEFAULT_LAYOUTS, MAX_PER_ROW, MAX_ROWS)
+const BLOCKS = { clock: "Relógio", weather: "Clima", forecast: "Previsão (dias)", energy: "Energia",
+                 rooms: "Em casa",
+                 people: "Pessoas", agenda: "Agenda / Tarefas", sensors: "Sensores",
+                 radar: "Chuva (radar)", notices: "Avisos (faixa)" };
+const DEFAULT_LAYOUTS = {
+  landscape: [["clock", "weather"], ["energy", "rooms", "people"], ["agenda"]],
+  portrait: [["clock"], ["weather"], ["energy"], ["rooms", "people"], ["agenda"]],
+};
+const MAX_ROWS = 8, MAX_SENSORS = 8;
+let rows = [];          // linhas da página atual: [["clock","weather"], ...]
+let sel = null;         // bloco selecionado: [linha, posição]
+let orient = "landscape";
+
+const isPortrait = () => orient.startsWith("portrait");
+const maxPerRow = () => isPortrait() ? 2 : 3;
+const defaultRows = () => structuredClone(DEFAULT_LAYOUTS[isPortrait() ? "portrait" : "landscape"]);
+const sameRows = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function renderRows() {
+  const box = $("#lrows");
+  box.innerHTML = "";
+  rows.forEach((row, ri) => {
+    const el = document.createElement("div");
+    el.className = "lrow";
+    const over = row.length > maxPerRow();
+    el.innerHTML = `<div class="lrow-head"><b>Linha ${ri + 1}${over ?
+        ' <span class="warn">· no retrato o 3º bloco desce</span>' : ""}</b></div>
+      <div class="lrow-blocks"></div>`;
+    const head = $(".lrow-head", el);
+    const btn = (txt, title, fn, dis = false) => {
+      const b = document.createElement("button");
+      b.className = "icon-btn"; b.textContent = txt; b.title = title; b.disabled = dis;
+      b.onclick = fn; head.append(b); return b;
+    };
+    if (row.length < 3) btn("+", "Adicionar bloco nesta linha", () => {
+      const used = new Set(rows.flat());
+      row.push(Object.keys(BLOCKS).find(k => !used.has(k)) || "sensors");
+      sel = [ri, row.length - 1]; layoutChanged();
+    });
+    btn("↑", "Subir linha", () => { [rows[ri - 1], rows[ri]] = [rows[ri], rows[ri - 1]];
+                                     sel = null; layoutChanged(); }, ri === 0);
+    btn("↓", "Descer linha", () => { [rows[ri + 1], rows[ri]] = [rows[ri], rows[ri + 1]];
+                                      sel = null; layoutChanged(); }, ri === rows.length - 1);
+    btn("✕", "Remover linha", () => { rows.splice(ri, 1); sel = null; layoutChanged(); },
+        rows.length === 1);
+    const blocks = $(".lrow-blocks", el);
+    row.forEach((b, bi) => {
+      const chip = document.createElement("div");
+      const isSel = sel && sel[0] === ri && sel[1] === bi;
+      chip.className = "chip" + (b === "clock" ? " wide" : "") + (isSel ? " sel" : "") +
+                       (bi >= maxPerRow() ? " over" : "");
+      const s = document.createElement("select");
+      s.innerHTML = Object.entries(BLOCKS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+      s.value = b;
+      s.onchange = () => { row[bi] = s.value; sel = [ri, bi]; layoutChanged(); };
+      const x = document.createElement("button");
+      x.className = "icon-btn"; x.textContent = "✕"; x.title = "Tirar este bloco";
+      x.onclick = (ev) => {
+        ev.stopPropagation();
+        row.splice(bi, 1);
+        if (!row.length && rows.length > 1) rows.splice(ri, 1);
+        sel = null; layoutChanged();
+      };
+      chip.append(s, x);
+      chip.addEventListener("pointerdown", () => {
+        if (!(sel && sel[0] === ri && sel[1] === bi)) { sel = [ri, bi]; markSel(); }
+      });
+      blocks.append(chip);
+    });
+    if (!row.length) blocks.innerHTML = '<p class="hint" style="margin:0">linha vazia (some ao salvar)</p>';
+    box.append(el);
+  });
+  $("#addRow").disabled = rows.length >= MAX_ROWS;
+  markSel();
+}
+
+function markSel() {
+  $$("#lrows .chip").forEach(c => c.classList.remove("sel"));
+  const ok = sel && rows[sel[0]] && rows[sel[0]][sel[1]] !== undefined;
+  if (ok) $$("#lrows .lrow")[sel[0]].querySelectorAll(".chip")[sel[1]].classList.add("sel");
+  else sel = null;
+  $$("[data-move]").forEach(b => b.disabled = !sel);
+  $("#movehint").textContent = sel ? `Mover "${BLOCKS[rows[sel[0]][sel[1]]]}":` :
+                                     "Toque num bloco para movê-lo:";
+}
+
+function moveSel(dir) {
+  if (!sel) return;
+  const [ri, bi] = sel, row = rows[ri], b = row[bi];
+  if (dir === "left" || dir === "right") {
+    const j = bi + (dir === "left" ? -1 : 1);
+    if (j < 0 || j >= row.length) return;
+    [row[bi], row[j]] = [row[j], row[bi]];
+    sel = [ri, j];
+  } else {
+    const up = dir === "up";
+    let ti = ri + (up ? -1 : 1);
+    if (ti < 0 || ti >= rows.length) {               // na borda: vira uma linha nova
+      if (row.length === 1) return;
+      if (rows.length >= MAX_ROWS) { status("Máximo de " + MAX_ROWS + " linhas."); return; }
+      row.splice(bi, 1);
+      if (up) { rows.unshift([b]); sel = [0, 0]; } else { rows.push([b]); sel = [rows.length - 1, 0]; }
+      layoutChanged();
+      return;
+    }
+    if (rows[ti].length >= 3) { status("Essa linha já tem 3 blocos."); return; }
+    row.splice(bi, 1);
+    rows[ti].push(b);
+    sel = [ti, rows[ti].length - 1];
+    if (!row.length) {                               // linha ficou vazia: some
+      rows.splice(ri, 1);
+      if (ti > ri) sel[0]--;
+    }
+  }
+  layoutChanged();
+}
+$$("[data-move]").forEach(b => b.onclick = () => moveSel(b.dataset.move));
+$("#addRow").onclick = () => {
+  const used = new Set(rows.flat());
+  rows.push([used.has("sensors") ? (Object.keys(BLOCKS).find(k => !used.has(k)) || "sensors") : "sensors"]);
+  sel = [rows.length - 1, 0];
+  layoutChanged();
+};
+$("#resetRows").onclick = () => { rows = defaultRows(); sel = null; layoutChanged(); };
+$("#clock_style").addEventListener("change", () => autoPreview());
+
+function readLayout() {
+  const clean = rows.map(r => r.filter(b => b in BLOCKS).slice(0, 3)).filter(r => r.length);
+  return sameRows(clean, defaultRows()) ? [] : clean;   // [] = padrão (acompanha a orientação)
+}
+
+let previewTimer = null;
+function layoutChanged() { renderRows(); autoPreview(); }
+function autoPreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    if ($("#btnPreview").disabled) autoPreview();          // ainda desenhando: tenta de novo
+    else $("#btnPreview").click();
+  }, 700);
+}
+
+function sensorRows(list) {
+  const box = $("#sensors");
+  box.innerHTML = "";
+  for (let i = 0; i < MAX_SENSORS; i++) {
+    const v = list[i] || {};
+    const r = document.createElement("div");
+    r.className = "sens-row";
+    r.innerHTML = `<input type="text" data-sf="name" placeholder="Nome ${i + 1}">
+      <div><input type="text" data-sf="entity" data-dom="any" placeholder="entidade"><div class="ent-info"></div></div>`;
+    $('[data-sf="name"]', r).value = v.name || "";
+    $('[data-sf="entity"]', r).value = v.entity || "";
+    box.append(r);
+  }
+}
+
+const RADAR_DEFAULTS = { lat: "", lon: "", zoom: 8, past_minutes: 120, frame_ms: 500,
+                         animate: true, labels: true, show: "auto", show_entity: "",
+                         rain_entity: "", radius_km: 25, min_mm: 0.5,
+                         hours: 3, hold_min: 30 };
+const RADAR_TEXT = ["lat", "lon", "min_mm", "show", "show_entity", "rain_entity"];
+function fillRadar(r) {
+  r = { ...RADAR_DEFAULTS, ...r };
+  $$("[data-rk]").forEach(i => {
+    if (i.type === "checkbox") i.checked = !!r[i.dataset.rk];
+    else i.value = (i.dataset.rk === "min_mm" ? String(r.min_mm).replace(".", ",") : r[i.dataset.rk]) ?? "";
+  });
+  toggleRadarShow();
+}
+function readRadar() {
+  const r = {};
+  $$("[data-rk]").forEach(i => {
+    const k = i.dataset.rk;
+    if (i.type === "checkbox") r[k] = i.checked;
+    else if (RADAR_TEXT.includes(k)) r[k] = i.value.trim().replace(/^(-?\d+),(\d+)$/, "$1.$2");
+    else r[k] = parseInt(i.value, 10);
+  });
+  return r;
+}
+function toggleRadarShow() {
+  const m = $("#radar_show").value;
+  $("#radar_auto").style.display = m === "auto" ? "" : "none";
+  $("#radar_rule_hint").style.display = m === "auto" ? "" : "none";
+  $("#radar_entity").style.display = m === "entity" ? "" : "none";
+}
+$("#radar_show").addEventListener("change", toggleRadarShow);
+$$("[data-rk]").forEach(i => i.addEventListener("change", () => autoPreview()));
+
+// ---- pessoas: lista escolhida diretamente ({name, entity}), com apelido e ordem
+const MAX_PEOPLE = 12;
+let people = [];
+const WHERE = { home: "em casa", not_home: "fora", unknown: "sem rastreador", unavailable: "indisponível" };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const autoName = id => {
+  const n = (ents[id] && ents[id].name) || id;
+  return id.startsWith("person.") ? n.split(" ")[0] : n;
+};
+
+function peopleRows(list) {
+  people = (list || []).map(x => typeof x === "string" ? { name: "", entity: x } : { name: x.name || "", entity: x.entity });
+  renderPeople();
+}
+
+function renderPeople() {
+  const box = $("#people");
+  box.innerHTML = "";
+  people.forEach((p, i) => {
+    const e = ents[p.entity];
+    const r = document.createElement("div");
+    r.className = "prow";
+    const kind = p.entity.startsWith("person.") ? "" : " · celular";
+    r.innerHTML = `<span class="dot${e && e.state === "home" ? " home" : ""}"></span>
+      <div class="pwho"><input type="text" placeholder="${esc(autoName(p.entity))}">
+        <small>${esc(e ? (e.name || p.entity) : p.entity + " (não encontrada)")}${kind}
+          · ${esc(e ? (WHERE[e.state] || e.state) : "")}</small></div>
+      <button title="Subir">▲</button><button title="Descer">▼</button><button title="Tirar">✕</button>`;
+    const inp = $("input", r);
+    inp.value = p.name;
+    inp.oninput = () => { p.name = inp.value; };
+    inp.onchange = () => autoPreview();
+    const [up, down, del] = $$("button", r);
+    up.disabled = i === 0;
+    down.disabled = i === people.length - 1;
+    up.onclick = () => { [people[i - 1], people[i]] = [people[i], people[i - 1]]; renderPeople(); autoPreview(); };
+    down.onclick = () => { [people[i + 1], people[i]] = [people[i], people[i + 1]]; renderPeople(); autoPreview(); };
+    del.onclick = () => { people.splice(i, 1); renderPeople(); autoPreview(); };
+    box.append(r);
+  });
+  if (!people.length) box.innerHTML = `<p class="hint" style="margin:0 0 8px">Nenhuma escolhida:
+    aparecem todas as pessoas com rastreador, automaticamente.</p>`;
+  // seletor "+ Adicionar": pessoas e celulares (app do HA, gps) que não são de nenhuma pessoa
+  const used = new Set(people.map(p => p.entity));
+  const opt = e => `<option value="${esc(e.id)}">${esc(e.name || e.id)} — ${esc(WHERE[e.state] || e.state)}</option>`;
+  const all = Object.values(ents);
+  const owned = new Set(all.flatMap(e => e.trackers || []));
+  const persons = all.filter(e => e.id.startsWith("person.") && !used.has(e.id));
+  const phones = all.filter(e => e.id.startsWith("device_tracker.") && !used.has(e.id)
+    && !owned.has(e.id) && e.src === "gps");
+  const sel = $("#people_add");
+  sel.disabled = people.length >= MAX_PEOPLE;
+  sel.innerHTML = `<option value="">${people.length >= MAX_PEOPLE ? `Máximo de ${MAX_PEOPLE} pessoas` : "+ Adicionar pessoa…"}</option>`
+    + (persons.length ? `<optgroup label="Pessoas">${persons.map(opt).join("")}</optgroup>` : "")
+    + (phones.length ? `<optgroup label="Celulares (sem pessoa)">${phones.map(opt).join("")}</optgroup>` : "");
+}
+
+$("#people_add").addEventListener("change", ev => {
+  const id = ev.target.value;
+  if (!id || people.length >= MAX_PEOPLE) return;
+  people.push({ name: "", entity: id });
+  renderPeople();
+  autoPreview();
+});
+
+function readPeople() {
+  return people.map(p => ({ name: p.name.trim(), entity: p.entity }));
+}
+
+function readSensors() {
+  return $$("#sensors .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
+                                              entity: $('[data-sf="entity"]', r).value.trim() }))
+    .filter(x => x.entity);
+}
+let pages = [];   // pages[0] = página 1 (chaves do topo), pages[1..] = extra_pages
+let cur = 0;
+
+const isPageKey = k => PAGE_KEYS.includes(k);
+const pick = (o, keys) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k]]));
+const val = i => i.type === "checkbox" ? i.checked
+  : i.type === "number" ? parseInt(i.value, 10) : i.value.trim();
+const setVal = (i, v) => { if (i.type === "checkbox") i.checked = !!v; else i.value = v ?? ""; };
+
+function fillGlobal(cfg) {
+  $$("[data-key]").filter(i => !isPageKey(i.dataset.key)).forEach(i => setVal(i, cfg[i.dataset.key]));
+  const na = cfg.net_alert || {};
+  $("#net_entity").value = na.entity || "";
+  $("#net_text").value = na.text && na.text !== "SEM INTERNET" ? na.text : "";
+  infoRows(cfg.info_items || []);
+}
+
+function readGlobal() {
+  const g = {};
+  $$("[data-key]").filter(i => !isPageKey(i.dataset.key)).forEach(i => g[i.dataset.key] = val(i));
+  g.net_alert = { entity: $("#net_entity").value.trim(), text: $("#net_text").value.trim() };
+  g.info_items = $$("#info_items .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
+                                                         entity: $('[data-sf="entity"]', r).value.trim() }))
+    .filter(x => x.entity);
+  return g;
+}
+
+const MAX_INFO = 6;
+function infoRows(list) {
+  const box = $("#info_items");
+  box.innerHTML = "";
+  for (let i = 0; i < MAX_INFO; i++) {
+    const v = list[i] || {};
+    const r = document.createElement("div");
+    r.className = "sens-row";
+    r.innerHTML = `<input type="text" data-sf="name" placeholder="Nome ${i + 1} (vazio = sem nome)">
+      <div><input type="text" data-sf="entity" data-dom="any" placeholder="entidade"><div class="ent-info"></div></div>`;
+    $('[data-sf="name"]', r).value = v.name || "";
+    $('[data-sf="entity"]', r).value = v.entity || "";
+    box.append(r);
+  }
+}
+
+$("#nt_test").addEventListener("click", async () => {
+  const msg = $("#nt_msg");
+  msg.textContent = "enviando…";
+  try {
+    const r = await fetch("api/aviso", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ texto: $("#nt_text").value, icone: $("#nt_icon").value,
+                             cor: $("#nt_color").value, segundos: 15 }) });
+    const j = await r.json();
+    msg.textContent = j.ok ? ` aparecendo por ${j.seconds} s` : ` erro: ${j.error}`;
+    autoPreview();
+  } catch (e) { msg.textContent = " erro: " + e; }
+});
+
+function fillAgendaShow(a) {
+  a = { mode: "always", entity: "", hold_min: 10, ...(a || {}) };
+  $("#ag_mode").value = a.mode;
+  $("#ag_entity").value = a.entity;
+  $("#ag_hold").value = a.hold_min;
+  toggleAgendaShow();
+}
+function readAgendaShow() {
+  const h = parseInt($("#ag_hold").value, 10);
+  return { mode: $("#ag_mode").value, entity: $("#ag_entity").value.trim(), hold_min: isNaN(h) ? 10 : h };
+}
+function toggleAgendaShow() {
+  $("#ag_ent_box").style.display = $("#ag_mode").value === "entity" ? "" : "none";
+  $("#ag_hint").style.display = $("#ag_mode").value === "entity" ? "" : "none";
+}
+$("#ag_mode").addEventListener("change", () => { toggleAgendaShow(); autoPreview(); });
+
+function fillPage(p) {
+  $$("[data-key]").filter(i => isPageKey(i.dataset.key)).forEach(i => setVal(i, p[i.dataset.key]));
+  slotRows($("#devices"), "Aparelho",
+    [["name", "Nome"], ["power", "Potência agora (W)", "sensor"], ["energy", "Consumo hoje (kWh)", "sensor"]],
+    p.devices || [], 6);
+  slotRows($("#rooms"), "Cômodo",
+    [["name", "Nome"], ["temperature", "Temperatura", "sensor"], ["humidity", "Umidade (opcional)", "sensor"]],
+    p.rooms || []);
+  peopleRows(p.people || []);
+  checks($("#calendars"), "calendar", p.calendars || []);
+  checks($("#todos"), "todo", p.todo_lists || []);
+  toggleAgenda();
+  $("#agenda_hide").value = (p.agenda_hide || []).join("\n");
+  if (!p.clock_style) $("#clock_style").value = "big";
+  rows = p.layout && p.layout.length ? structuredClone(p.layout) : defaultRows();
+  sel = null;
+  renderRows();
+  sensorRows(p.sensors || []);
+  fillRadar(p.radar || {});
+  fillAgendaShow(p.agenda_show);
+  wireInputs();
+  $$(".page-label").forEach(s => s.textContent = pages.length > 1 ? `· página ${cur + 1}` : "");
+}
+
+function readPage() {
+  const p = {};
+  $$("[data-key]").filter(i => isPageKey(i.dataset.key)).forEach(i => p[i.dataset.key] = val(i));
+  p.devices = readSlots($("#devices")).filter(d => d.name && d.power);
+  p.rooms = readSlots($("#rooms")).filter(r => r.name && r.temperature);
+  p.people = readPeople();
+  p.calendars = $$("#calendars input:checked").map(i => i.value);
+  p.todo_lists = $$("#todos input:checked").map(i => i.value);
+  p.agenda_hide = $("#agenda_hide").value.split("\n").map(s => s.trim()).filter(Boolean);
+  p.layout = readLayout();
+  p.sensors = readSensors();
+  p.radar = readRadar();
+  p.agenda_show = readAgendaShow();
+  return p;
+}
+
+function renderTabs() {
+  const t = $("#tabs");
+  t.innerHTML = "";
+  pages.forEach((_, i) => {
+    const b = document.createElement("button");
+    b.textContent = `Página ${i + 1}`;
+    b.className = i === cur ? "active" : "";
+    b.onclick = () => switchPage(i);
+    t.append(b);
+  });
+  if (pages.length < MAX_PAGES) {
+    const add = document.createElement("button");
+    add.textContent = "+ Adicionar página";
+    add.className = "ghost";
+    add.onclick = () => {
+      pages[cur] = readPage();
+      pages.push(structuredClone(pages[cur]));
+      switchPage(pages.length - 1, false);
+      status(`Página ${pages.length} criada (cópia). Ajuste e salve.`);
+    };
+    t.append(add);
+  }
+  if (cur > 0) {
+    const rm = document.createElement("button");
+    rm.textContent = "Remover esta página";
+    rm.className = "ghost";
+    rm.onclick = () => {
+      pages.splice(cur, 1);
+      switchPage(cur - 1, false);
+      status("Página removida. Salve para aplicar.");
+    };
+    t.append(rm);
+  }
+}
+
+function switchPage(i, save = true) {
+  if (save) pages[cur] = readPage();
+  cur = i;
+  fillPage(pages[cur]);
+  renderTabs();
+}
+
+function fill(cfg) {
+  pages = [pick(cfg, PAGE_KEYS), ...(cfg.extra_pages || []).map(p => ({ ...pick(cfg, PAGE_KEYS), ...p }))];
+  cur = Math.min(cur, pages.length - 1);
+  fillGlobal(cfg);
+  orient = cfg.orientation || "landscape";
+  fillPage(pages[cur]);
+  renderTabs();
+}
+
+function read() {
+  pages[cur] = readPage();
+  return { ...readGlobal(), ...pages[0], extra_pages: pages.slice(1) };
+}
+
+function toggleAgenda() {
+  const todo = $("#agenda_mode").value === "todo";
+  $("#cal_box").style.display = todo ? "none" : "";
+  $("#todo_box").style.display = todo ? "" : "none";
+}
+$("#agenda_mode").addEventListener("change", toggleAgenda);
+
+// trocar a orientação: disposição que estava no padrão passa para o padrão da nova orientação
+$('[data-key="orientation"]').addEventListener("change", (ev) => {
+  pages[cur] = readPage();               // lê com a orientação antiga ([] se era o padrão)
+  orient = ev.target.value;
+  fillPage(pages[cur]);
+  autoPreview();
+});
+
+function showImage(blob) {
+  const img = $("#img");
+  if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+  img.dataset.url = URL.createObjectURL(blob);
+  img.src = img.dataset.url;
+}
+
+async function busy(btn, label, fn) {
+  const old = btn.textContent;
+  const prev = $$("button").map(b => [b, b.disabled]);      // devolve cada botão como estava
+  prev.forEach(([b]) => b.disabled = true);
+  btn.textContent = label;
+  try { await fn(); } catch (e) { status("Erro: " + e.message, "err"); }
+  finally { prev.forEach(([b, d]) => b.disabled = d); btn.textContent = old; }
+}
+
+$("#btnPreview").onclick = () => busy($("#btnPreview"), "Desenhando…", async () => {
+  status("gerando prévia…");
+  const r = await fetch("api/preview", { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify({ ...read(), preview_page: cur }) });
+  if (!r.ok) {
+    let m = r.status + "";
+    try { m = (await r.json()).error || m; } catch (e) {}
+    throw new Error(m);
+  }
+  const rs = r.headers.get("X-Radar-State");
+  $("#radarState").textContent = rs ? "Bloco Chuva " + decodeURIComponent(rs) : "";
+  showImage(await r.blob());
+  status(`Prévia da página ${cur + 1} (ainda não salva)`);
+});
+
+$("#btnSave").onclick = () => busy($("#btnSave"), "Salvando…", async () => {
+  const saved = await call("api/config", { method: "POST", headers: { "Content-Type": "application/json" },
+                                           body: JSON.stringify(read()) });
+  fill(saved);
+  status("Salvo — atualizando o Painel do quarto…", "ok");
+  await new Promise(r => setTimeout(r, 6000));
+  showImage(await call("preview.jpg?t=" + Date.now()));
+  status("Salvo ✓", "ok");
+});
+
+(async () => {
+  try {
+    const [cfg, list] = await Promise.all([call("api/config"), call("api/entities")]);
+    ents = Object.fromEntries(list.map(e => [e.id, e]));
+    fillDatalists();
+    fill(cfg);
+    status("Pronto");
+  } catch (e) {
+    status("Erro ao carregar: " + e.message, "err");
+  }
+})();
+</script>
+</body>
+</html>

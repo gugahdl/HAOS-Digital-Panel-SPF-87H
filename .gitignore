@@ -1,0 +1,10 @@
+# Firmware da Samsung NUNCA vai para o repositório (direito autoral) / Samsung firmware is never committed
+*.isp
+*.ISP
+*.zip
+# Python
+__pycache__/
+*.pyc
+# Configuração pessoal / personal config
+layout.json
+secrets.yaml

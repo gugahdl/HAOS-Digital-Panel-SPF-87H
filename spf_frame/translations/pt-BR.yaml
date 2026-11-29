@@ -1,0 +1,7 @@
+configuration:
+  keepalive:
+    name: Reenvio ao porta-retrato (s)
+    description: >-
+      Reenvia a última imagem para o porta-retrato não sair do modo monitor.
+      O conteúdo da tela (entidades, cômodos, agenda…) se edita no painel
+      "Painel" do menu lateral.

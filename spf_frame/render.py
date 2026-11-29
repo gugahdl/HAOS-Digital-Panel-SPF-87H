@@ -1,0 +1,1355 @@
+#!/usr/bin/env python3
+"""Desenha a tela 800x480 do Painel do quarto (porta-retrato SPF-87H) a partir de um dicionário de dados.
+
+Uso isolado (prévia com dados de exemplo, PNG na saída padrão):
+    python3 render.py --preview > previa.png
+"""
+import os
+import sys
+import time
+from datetime import datetime, timedelta
+
+from PIL import Image, ImageDraw, ImageFont
+
+W, H = 800, 480
+M = 12            # margem / espaçamento entre cartões
+R = 14            # raio dos cantos
+
+BG = (13, 16, 22)
+CARD = (27, 32, 42)
+TEXT = (236, 239, 244)
+MUTED = (140, 150, 165)
+DIM = (95, 104, 118)
+ACCENT = (64, 170, 255)
+GREEN = (80, 200, 120)
+AMBER = (255, 180, 60)
+RED = (240, 90, 80)
+
+DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
+        "sexta-feira", "sábado", "domingo"]
+DIAS_CURTOS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
+MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho",
+         "agosto", "setembro", "outubro", "novembro", "dezembro"]
+
+CONDICOES = {
+    "clear-night": ("Céu limpo", 0xF0594),
+    "cloudy": ("Nublado", 0xF0590),
+    "exceptional": ("Alerta", 0xF05D6),
+    "fog": ("Neblina", 0xF0591),
+    "hail": ("Granizo", 0xF0592),
+    "lightning": ("Trovoadas", 0xF0593),
+    "lightning-rainy": ("Chuva e trovoadas", 0xF067E),
+    "partlycloudy": ("Parcialmente nublado", 0xF0595),
+    "pouring": ("Chuva forte", 0xF0596),
+    "rainy": ("Chuva", 0xF0597),
+    "snowy": ("Neve", 0xF0598),
+    "snowy-rainy": ("Neve e chuva", 0xF067F),
+    "sunny": ("Ensolarado", 0xF0599),
+    "windy": ("Vento", 0xF059D),
+    "windy-variant": ("Vento e nuvens", 0xF059E),
+}
+ICON_FLASH = 0xF0241
+ICON_THERMO = 0xF050F
+ICON_PEOPLE = 0xF0849
+ICON_CAL = 0xF00ED
+ICON_WATER = 0xF058E
+ICON_TODO = 0xF076E      # format-list-checks
+ICON_BOX = 0xF0131       # checkbox-blank-outline
+ICON_GAUGE = 0xF029A     # gauge
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_FONT_CACHE = {}
+
+
+def _font_path(name):
+    for d in (HERE, "/usr/share/fonts/dejavu", "/usr/share/fonts/TTF",
+              "/usr/share/fonts/truetype/dejavu"):
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            return p
+    return name
+
+
+def font(size, style="regular"):
+    key = (size, style)
+    if key not in _FONT_CACHE:
+        name = {"regular": "DejaVuSans.ttf", "bold": "DejaVuSans-Bold.ttf",
+                "cond": "DejaVuSansCondensed.ttf",
+                "condbold": "DejaVuSansCondensed-Bold.ttf",
+                "icon": "mdi.ttf"}[style]
+        try:
+            _FONT_CACHE[key] = ImageFont.truetype(_font_path(name), size)
+        except OSError:
+            _FONT_CACHE[key] = ImageFont.load_default()
+    return _FONT_CACHE[key]
+
+
+# ---------------------------------------------------------------- formatação
+def num(value, decimals=0):
+    if value is None:
+        return "–"
+    s = f"{value:,.{decimals}f}"
+    return s.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def fit(draw, text, fnt, max_w):
+    if draw.textlength(text, font=fnt) <= max_w:
+        return text
+    while text and draw.textlength(text + "…", font=fnt) > max_w:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def card(draw, x0, y0, x1, y1):
+    draw.rounded_rectangle([x0, y0, x1, y1], radius=R, fill=CARD)
+
+
+def header(draw, x, y, icon, label):
+    draw.text((x, y - 2), chr(icon), font=font(20, "icon"), fill=ACCENT)
+    draw.text((x + 26, y), label, font=font(15, "bold"), fill=MUTED)
+
+
+# ------------------------------------------------------------------- blocos
+def _fit_size(draw, text, style, size, max_w, min_size=12):
+    """Maior tamanho de fonte (até `size`) em que `text` cabe em `max_w`."""
+    while size > min_size and draw.textlength(text, font=font(size, style)) > max_w:
+        size -= 2
+    return size
+
+
+def _dots(draw, page, x_right, cy):
+    """Bolinhas de página (atual em destaque) terminando em x_right. Devolve a largura usada."""
+    if not page or page[1] <= 1:
+        return 0
+    idx, n = page
+    for i in range(n):
+        cx = x_right - 4 - (n - 1 - i) * 16
+        r = 5 if i == idx else 4
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=ACCENT if i == idx else DIM)
+    return (n - 1) * 16 + 10
+
+
+def _long_dates(now):
+    """Data por extenso, da mais longa para a mais curta (a primeira que couber é usada)."""
+    dia, mes = DIAS[now.weekday()], MESES[now.month - 1]
+    return [f"{dia}, {now.day} de {mes} de {now.year}",
+            f"{dia.replace('-feira', '')}, {now.day} de {mes} de {now.year}",
+            f"{DIAS_CURTOS[now.weekday()]}, {now.day} de {mes} de {now.year}",
+            f"{DIAS_CURTOS[now.weekday()]}, {now:%d/%m/%Y}"]
+
+
+def draw_clock(draw, box, now, warn, page=None, style="big"):
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    w, h = x1 - x0, y1 - y0
+    hhmm = now.strftime("%H:%M")
+    if style == "strip":
+        _draw_clock_strip(draw, box, now, warn, page)
+        return
+    date = f"{DIAS[now.weekday()]}, {now.day} de {MESES[now.month - 1]}"
+    fw = font(15, "bold")
+    if style == "compact":
+        size = _fit_size(draw, hhmm, "bold", 64 if h >= 96 else max(30, h - 40), w - 40)
+        tx, dx, dy, fd = x0 + 20, x0 + 22, y1 - 34, font(22 if w >= 300 else 18)
+        dots_w = _dots(draw, page, x1 - 16, y1 - 22)
+    else:                                # "big": o relógio original
+        size = 120 if h >= 220 else (96 if h >= 150 else 84)
+        size = _fit_size(draw, hhmm, "bold", size, w - 40, 40)
+        tx, dx, dy, fd = x0 + 22, x0 + 26, y1 - 42, font(24 if w >= 300 else 19)
+        dots_w = 0
+        _dots(draw, page, x1 - 16, y1 - 26)
+    draw.text((tx, y0 + 4), hhmm, font=font(size, "bold"), fill=TEXT)
+    warn_t = fit(draw, warn, fw, w - 40) if warn else ""
+    ww = draw.textlength(warn_t, font=fw) if warn else 0
+    if warn and x1 - 18 - ww >= tx + draw.textlength(hhmm, font=font(size, "bold")) + 8:
+        draw.text((x1 - 18 - ww, y0 + 12), warn_t, font=fw, fill=RED)   # ao lado da hora
+    elif warn:                                                          # no lugar da data
+        draw.text((dx, dy + 4), fit(draw, warn, fw, w - 40 - dots_w), font=fw, fill=RED)
+        return
+    draw.text((dx, dy), fit(draw, date, fd, w - 40 - dots_w), font=fd, fill=MUTED)
+
+
+def _draw_clock_strip(draw, box, now, warn, page):
+    """Faixa fina: data por extenso à esquerda, hora à direita, numa linha só."""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    cy = (y0 + y1) // 2
+    hhmm = now.strftime("%H:%M")
+    tsize = max(16, min(30, h - 14))
+    ft = font(tsize, "bold")
+    tw = draw.textlength(hhmm, font=ft)
+    draw.text((x1 - 18, cy), hhmm, font=ft, fill=TEXT, anchor="rm")
+    right = x1 - 18 - tw - 14
+    dw = _dots(draw, page, right, cy)
+    right -= dw + (12 if dw else 0)
+    if warn:
+        fw = font(15, "bold")
+        wt = fit(draw, warn, fw, max(40, (right - x0) // 2))
+        ww = draw.textlength(wt, font=fw)
+        draw.text((right, cy), wt, font=fw, fill=RED, anchor="rm")
+        right -= ww + 14
+    max_w = right - (x0 + 18)
+    dsize = max(14, min(22, h - 22))
+    chosen = None
+    for txt in _long_dates(now):               # a forma mais longa que caiba com >= 17 px
+        for size in range(dsize, 16, -1):
+            if draw.textlength(txt, font=font(size)) <= max_w:
+                chosen = (txt, size)
+                break
+        if chosen:
+            break
+    txt, size = chosen or (fit(draw, _long_dates(now)[-1], font(16), max_w), 16)
+    draw.text((x0 + 18, cy), txt, font=font(size), fill=MUTED, anchor="lm")
+
+
+def draw_weather(draw, box, w):
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    bw, bh = x1 - x0, y1 - y0
+    if not w:
+        draw.text((x0 + 22, y0 + bh // 2 - 12), "Clima indisponível", font=font(20), fill=DIM)
+        return
+    label, icon = CONDICOES.get(w.get("condition"), (w.get("condition") or "–", 0xF05D6))
+    temp = f"{num(w.get('temperature'))}°"
+    has_hl = w.get("high") is not None and w.get("low") is not None
+    parts = []
+    if w.get("apparent") is not None:
+        parts.append(f"sensação {num(w['apparent'])}°")
+    if w.get("humidity") is not None:
+        parts.append(f"umidade {num(w['humidity'])}%")
+
+    if bh < 90:                                    # linha fina: tudo numa linha
+        cy = (y0 + y1) // 2
+        isz = max(20, min(40, bh - 10))
+        draw.text((x0 + 12, cy), chr(icon), font=font(isz, "icon"), fill=AMBER, anchor="lm")
+        x = x0 + 18 + isz
+        ft = font(max(18, min(30, bh - 16)), "bold")
+        draw.text((x, cy), temp, font=ft, fill=TEXT, anchor="lm")
+        x += draw.textlength(temp, font=ft) + 12
+        extra = f"▲{num(w['high'])}° ▼{num(w['low'])}°" if has_hl else ""
+        fl = font(17, "cond")
+        if extra:
+            ew = draw.textlength(extra, font=font(17, "condbold"))
+            draw.text((x1 - 14, cy), extra, font=font(17, "condbold"), fill=MUTED, anchor="rm")
+        else:
+            ew = 0
+        line = fit(draw, "  ·  ".join([label] + parts), fl, x1 - 26 - ew - x)
+        draw.text((x, cy), line, font=fl, fill=MUTED, anchor="lm")
+        return
+
+    tall = bh >= 130
+    if bw < 230:
+        _draw_weather_narrow(draw, box, icon, temp, label, parts, w if has_hl else None, tall)
+        return
+    isz = 76 if tall and bw >= 280 else 56
+    draw.text((x0 + 14, y0 + (14 if tall else 10)), chr(icon), font=font(isz, "icon"), fill=AMBER)
+    tx = x0 + 24 + isz
+    fhl = font(18 if bw >= 280 else 16, "condbold")
+    hl_w = 0
+    if has_hl:
+        hl = (("▲", w["high"], AMBER), ("▼", w["low"], ACCENT))
+        hl_w = max(draw.textlength(f"{a} {num(v)}°", font=fhl) for a, v, _ in hl)
+        for i, (arrow, val, color) in enumerate(hl):
+            t = f"{arrow} {num(val)}°"
+            draw.text((x1 - 16 - draw.textlength(t, font=fhl), y0 + 22 + i * 28), t,
+                      font=fhl, fill=color)
+    tsize = _fit_size(draw, temp, "bold", 56 if isz == 76 else 46, x1 - 24 - hl_w - tx, 26)
+    draw.text((tx, y0 + 14), temp, font=font(tsize, "bold"), fill=TEXT)
+    if tall:
+        draw.text((x0 + 22, y1 - 58), fit(draw, label, font(20, "bold"), bw - 40),
+                  font=font(20, "bold"), fill=TEXT)
+        draw.text((x0 + 22, y1 - 30), fit(draw, "  ·  ".join(parts), font(16, "cond"), bw - 36),
+                  font=font(16, "cond"), fill=MUTED)
+    else:                                          # mais baixo: condição + detalhes numa linha
+        fb, fc = font(18, "bold"), font(15, "cond")
+        lab = fit(draw, label, fb, bw - 36)
+        draw.text((x0 + 18, y1 - 30), lab, font=fb, fill=TEXT)
+        lx = x0 + 18 + draw.textlength(lab, font=fb) + 10
+        if parts and x1 - 16 - lx > 60:
+            draw.text((lx, y1 - 28), fit(draw, "  ·  ".join(parts), fc, x1 - 16 - lx),
+                      font=fc, fill=MUTED)
+
+
+def _draw_weather_narrow(draw, box, icon, temp, label, parts, hl, tall):
+    """Cartão de clima estreito (ex.: dois por linha no retrato)."""
+    x0, y0, x1, y1 = box
+    bw = x1 - x0
+    draw.text((x0 + 12, y0 + 10), chr(icon), font=font(48, "icon"), fill=AMBER)
+    tx = x0 + 70
+    tsize = _fit_size(draw, temp, "bold", 44, x1 - 14 - tx, 24)
+    draw.text((tx, y0 + 12), temp, font=font(tsize, "bold"), fill=TEXT)
+    fhl = font(16, "condbold")
+
+    def hilo(x, y):
+        for arrow, val, color in (("▲", hl["high"], AMBER), ("▼", hl["low"], ACCENT)):
+            t = f"{arrow} {num(val)}°"
+            draw.text((x, y), t, font=fhl, fill=color)
+            x += draw.textlength(t, font=fhl) + 10
+        return x
+
+    fb, fc = font(17, "bold"), font(15, "cond")
+    if tall:
+        if hl:
+            hilo(x0 + 16, y0 + 64)
+        draw.text((x0 + 16, y1 - 50), fit(draw, label, fb, bw - 30), font=fb, fill=TEXT)
+        draw.text((x0 + 16, y1 - 26), fit(draw, "  ·  ".join(parts), fc, bw - 30),
+                  font=fc, fill=MUTED)
+    else:
+        x = hilo(x0 + 16, y1 - 28) if hl else x0 + 16
+        if x1 - 14 - x > 40:
+            draw.text((x, y1 - 28), fit(draw, label, fb, x1 - 14 - x), font=fb, fill=TEXT)
+
+
+def _watts(w):
+    if w is None:
+        return "–"
+    return f"{num(w / 1000, 1)} kW" if w >= 10000 else f"{num(w)} W"
+
+
+def draw_energy(draw, box, e):
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    header(draw, x0 + 16, y0 + 14, ICON_FLASH, "ENERGIA")
+    # total da casa, pequeno, no cabeçalho
+    power = e.get("power")
+    color = ACCENT if power is None or power < 2500 else (AMBER if power < 5000 else RED)
+    tot = _watts(power)
+    f_tot = font(17, "bold")
+    draw.text((x1 - 16 - draw.textlength(tot, font=f_tot), y0 + 13), tot, font=f_tot, fill=color)
+
+    f_name, f_w, f_kwh = font(17, "cond"), font(18, "bold"), font(14, "cond")
+    all_devs = e.get("devices", [])[:6]
+    rows = max(0, (y1 - y0 - 74) // 28)
+    # 4 a 6 aparelhos: duas colunas quando o cartão é largo (ex.: Energia sozinha na linha)
+    cols = 2 if len(all_devs) > 3 and x1 - x0 >= 440 else 1
+    rows = min(rows, 3) if cols == 2 else rows
+    devs = all_devs[:min(len(all_devs), rows * cols)]
+    gap = 24
+    col_w = (x1 - x0 - 32 - gap * (cols - 1)) // cols
+    kwh_all = ["–" if d.get("kwh") is None else f"{num(d['kwh'], 2)} kWh" for d in devs]
+    widest = max([draw.textlength(k, font=f_kwh) for k in kwh_all] or [0])
+    w_widest = max([draw.textlength(_watts(d.get("power")), font=f_w) for d in devs] or [0])
+    show_kwh = col_w - widest - 7 - w_widest - 4 >= 90    # apertado: só a potência (no cartão todo)
+    for c in range(cols):
+        part = devs[c * rows:(c + 1) * rows]
+        cx0 = x0 + 16 + c * (col_w + gap)
+        cx1 = cx0 + col_w
+        kwh_txt = kwh_all[c * rows:(c + 1) * rows]
+        kwh_col = max([draw.textlength(k, font=f_kwh) for k in kwh_txt] or [0])
+        if not show_kwh:
+            kwh_txt, kwh_col = [""] * len(part), -7
+        y = y0 + 44
+        for dv, k in zip(part, kwh_txt):
+            draw.text((cx1 - draw.textlength(k, font=f_kwh), y + 3), k, font=f_kwh, fill=MUTED)
+            wt = _watts(dv.get("power"))
+            wx = cx1 - kwh_col - 7 - draw.textlength(wt, font=f_w)
+            draw.text((wx, y), wt, font=f_w, fill=TEXT)
+            draw.text((cx0, y + 2), fit(draw, dv["name"], f_name, wx - 4 - cx0), font=f_name,
+                      fill=MUTED)
+            y += 28
+
+    parts = []
+    if e.get("kwh") is not None:
+        parts.append(f"Casa hoje {num(e['kwh'], 1)} kWh")
+    if e.get("cost") is not None:
+        parts.append(f"R$ {num(e['cost'], 2)}")
+    if parts:
+        line = fit(draw, "  ·  ".join(parts), font(15, "cond"), x1 - x0 - 32)
+        draw.text((x0 + 16, y1 - 26), line, font=font(15, "cond"), fill=DIM)
+
+
+def draw_rooms(draw, box, rooms):
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    header(draw, x0 + 16, y0 + 14, ICON_THERMO, "EM CASA")
+    y = y0 + 48
+    narrow = x1 - x0 < 240
+    f_name = font(16 if narrow else 18, "cond")
+    f_temp = font(19 if narrow else 21, "bold")
+    f_hum = font(14 if narrow else 16, "cond")
+    hum_col = draw.textlength("100%", font=f_hum)
+    step = min(34, max(24, (y1 - y0 - 56) // 3))
+    for r in rooms[:3]:
+        hx = x1 - 16                       # umidade alinhada à direita
+        if r.get("humidity") is not None:
+            h = f"{num(r['humidity'])}%"
+            draw.text((hx - draw.textlength(h, font=f_hum), y + 5), h, font=f_hum, fill=ACCENT)
+        t = "–" if r.get("temperature") is None else f"{num(r['temperature'], 1)}°"
+        gap = 6 if narrow else 10
+        tx = hx - hum_col - gap - draw.textlength(t, font=f_temp)
+        draw.text((tx, y), t, font=f_temp, fill=TEXT)
+        name_w = (x1 - 16 - hum_col - gap - draw.textlength("00,0°", font=f_temp) - 6) - (x0 + 16)
+        draw.text((x0 + 16, y + 3), fit(draw, r["name"], f_name, name_w), font=f_name, fill=MUTED)
+        y += step
+    if not rooms:
+        draw.text((x0 + 16, y), "sem sensores", font=font(18), fill=DIM)
+
+
+PEOPLE_LH = (26, 24, 22)              # alturas de linha tentadas (letra = altura − 7: 19, 17, 15)
+PEOPLE_PAGE_LH = 24                    # revezando: letra 17
+
+
+def _people_plan(draw, names, w, h, show_where):
+    """Escolhe (colunas, altura da linha) para caber todos os nomes no cartão: letra maior
+    primeiro, 1 coluna antes de 2. Em 2 colunas o nome tem que caber inteiro (nada de
+    "Gust…"). Sem plano que caiba → None (aí os nomes se revezam)."""
+    n = max(1, len(names))
+    for lh in PEOPLE_LH:
+        for cols in (1, 2):
+            if cols == 2 and n < 4:
+                continue
+            rows = -(-n // cols)
+            if rows * lh > h:
+                continue
+            col_w = (w - 10 * (cols - 1)) / cols
+            name_w = col_w - 24 - (60 if show_where and cols == 1 else 0)
+            f = font(lh - 7, "cond")
+            fits = [draw.textlength(nm, font=f) <= name_w for nm in names]
+            # 1 coluna: aceita "…" se ainda sobrar espaço para ~5 letras
+            if all(fits) or (cols == 1 and name_w >= (lh - 7) * 2.8):
+                return cols, lh
+    return None
+
+
+def draw_people(draw, box, people, data=None):
+    data = {} if data is None else data
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    header(draw, x0 + 16, y0 + 14, ICON_PEOPLE, "PESSOAS")
+    only_home = bool(data.get("people_only_home"))
+    # quem está em casa primeiro, mantendo a ordem escolhida no editor (sort estável)
+    ordered = sorted(people, key=lambda p: p["state"] != "home")
+    if only_home:
+        ordered = [p for p in ordered if p["state"] == "home"]
+        n_home = len(ordered)
+        if people:                                     # contador no canto do cabeçalho
+            c = str(n_home)
+            draw.text((x1 - 16 - draw.textlength(c, font=font(18, "bold")), y0 + 12), c,
+                      font=font(18, "bold"), fill=GREEN if n_home else DIM)
+    data["_people_pages"] = 1
+    y = y0 + (48 if len(people) <= 4 else 44)     # muitos nomes: lista sobe um pouco
+    if not people:
+        draw.text((x0 + 16, y), "ninguém configurado", font=font(18), fill=DIM)
+        return
+    if not ordered:
+        draw.text((x0 + 16, y), fit(draw, "ninguém em casa", font(18, "cond"), x1 - x0 - 32),
+                  font=font(18, "cond"), fill=DIM)
+        return
+    w, h = x1 - x0 - 32, y1 - y - 6
+    show_where = not only_home and x1 - x0 >= 240  # estreito ou "só em casa": a bolinha basta
+    names = [p["name"] for p in ordered]
+    plan = _people_plan(draw, names, w, h, show_where)
+    shown, pager = ordered, None
+    if plan is None:                                   # não cabe nem apertado: revezar
+        lh, cols = PEOPLE_PAGE_LH, 1
+        per = max(1, (h - 12) // lh)                   # reserva 12 px para as bolinhas
+        pages = -(-len(ordered) // per)
+        per = -(-len(ordered) // pages)                # páginas equilibradas (5+4, não 6+3)
+        idx = int(time.time() // max(1, int(data.get("interval") or 5))) % pages
+        shown, pager = ordered[idx * per:(idx + 1) * per], (idx, pages)
+        data["_people_pages"] = pages
+    else:
+        cols, lh = plan
+    show_where = show_where and cols == 1
+    f = font(lh - 7, "cond")
+    rows = -(-len(shown) // cols)
+    col_w = (w - 10 * (cols - 1)) / cols
+    dot = max(8, lh // 2 - 1)
+    for i, p in enumerate(shown):
+        cx = x0 + 16 + int((i // rows) * (col_w + 10))   # preenche coluna por coluna
+        cy = y + (i % rows) * lh
+        home = p["state"] == "home"
+        top = cy + (lh - dot) // 2
+        draw.ellipse([cx + 2, top, cx + 2 + dot, top + dot], fill=GREEN if home else DIM)
+        name_w = col_w - 24 - (60 if show_where else 0)
+        draw.text((cx + 24, cy), fit(draw, p["name"], f, name_w), font=f,
+                  fill=TEXT if home else MUTED)
+        if show_where:
+            where = "em casa" if home else ("fora" if p["state"] == "not_home" else p["state"])
+            fw = font(max(12, lh - 10), "cond")
+            t = fit(draw, where, fw, x1 - x0 - 170)
+            draw.text((x1 - 16 - draw.textlength(t, font=fw), cy + 3), t, font=fw,
+                      fill=GREEN if home else DIM)
+    if pager:
+        _dots(draw, pager, x1 - 16, y1 - 12)
+
+
+def _day_label(start, now):
+    d = (start.date() - now.date()).days
+    if d <= 0:
+        return "Hoje"
+    if d == 1:
+        return "Amanhã"
+    return f"{DIAS_CURTOS[start.weekday()]} {start.day}"
+
+
+def draw_agenda(draw, box, events, now):
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    header(draw, x0 + 16, y0 + 12, ICON_CAL, "AGENDA")
+    if not events:
+        draw.text((x0 + 18, y0 + 50), "Nada nos próximos dias", font=font(19), fill=DIM)
+        return
+    cols = 2 if x1 - x0 > 600 else 1
+    rows = max(1, (y1 - y0 - 36) // 26)
+    col_w = (x1 - x0 - 32 - 8 * (cols - 1)) // cols
+    # coluna do horário: 132 px como antes; em cartão estreito, só o necessário
+    when_w = 132 if col_w >= 300 else min(132, 10 + max(
+        draw.textlength(f"{_day_label(ev['start'], now)} 00:00", font=font(16, "condbold"))
+        for ev in events[:cols * rows]))
+    for i, ev in enumerate(events[:cols * rows]):
+        col, row = divmod(i, rows)
+        x = x0 + 16 + col * (col_w + 8)
+        y = y0 + 40 + row * 26
+        start = ev["start"]
+        day = _day_label(start, now)
+        if ev.get("all_day"):
+            when = day
+        elif ev.get("end") and start <= now < ev["end"]:
+            when = "Agora"
+        else:
+            when = f"{day} {start:%H:%M}"
+        color = ACCENT if day == "Hoje" or when == "Agora" else MUTED
+        draw.text((x, y + 1), when, font=font(16, "condbold"), fill=color)
+        sx = x + when_w
+        draw.text((sx, y), fit(draw, ev["summary"], font(17, "cond"), col_w - when_w - 6),
+                  font=font(17, "cond"), fill=TEXT)
+
+
+def draw_todos(draw, box, items, now):
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    header(draw, x0 + 16, y0 + 12, ICON_TODO, f"TAREFAS ({len(items)})" if items else "TAREFAS")
+    if not items:
+        draw.text((x0 + 18, y0 + 50), "Nenhuma tarefa pendente", font=font(19), fill=DIM)
+        return
+    cols = 2 if x1 - x0 > 600 else 1
+    rows = max(1, (y1 - y0 - 36) // 26)
+    col_w = (x1 - x0 - 32 - 8 * (cols - 1)) // cols
+    f_txt, f_due = font(17, "cond"), font(15, "condbold")
+    for i, it in enumerate(items[:cols * rows]):
+        col, row = divmod(i, rows)
+        x = x0 + 16 + col * (col_w + 8)
+        y = y0 + 40 + row * 26
+        due_txt, due_color = "", MUTED
+        if it.get("due"):
+            d = it["due"]
+            overdue = d < now if it.get("has_time") else d.date() < now.date()
+            due_txt = _day_label(d, now)
+            if it.get("has_time"):
+                due_txt += f" {d:%H:%M}"
+            if overdue:
+                due_txt, due_color = "atrasada", RED
+            elif d.date() == now.date():
+                due_color = ACCENT
+        draw.text((x, y - 1), chr(ICON_BOX), font=font(18, "icon"), fill=due_color if due_txt else DIM)
+        dw = draw.textlength(due_txt, font=f_due) if due_txt else 0
+        if due_txt:
+            draw.text((x + col_w - dw, y + 1), due_txt, font=f_due, fill=due_color)
+        tw = col_w - 26 - (dw + 10 if due_txt else 0)
+        draw.text((x + 26, y), fit(draw, it["summary"], f_txt, tw), font=f_txt, fill=TEXT)
+
+
+STATE_PT = {
+    "on": "ligado", "off": "desligado", "home": "em casa", "not_home": "fora",
+    "open": "aberto", "closed": "fechado", "opening": "abrindo", "closing": "fechando",
+    "locked": "trancado", "unlocked": "destrancado", "unavailable": "–", "unknown": "–",
+    "cool": "frio", "heat": "calor", "dry": "seco", "fan_only": "ventilar", "auto": "auto",
+    "heat_cool": "auto", "playing": "tocando", "paused": "pausado", "idle": "parado",
+    "standby": "em espera", "above_horizon": "dia", "below_horizon": "noite",
+}
+BINARY_PT = {   # binary_sensor: device_class → (ligado, desligado)
+    "door": ("aberta", "fechada"), "window": ("aberta", "fechada"),
+    "opening": ("aberto", "fechado"), "garage_door": ("aberto", "fechado"),
+    "motion": ("movimento", "parado"), "occupancy": ("ocupado", "livre"),
+    "presence": ("presente", "ausente"), "moisture": ("molhado", "seco"),
+    "connectivity": ("conectado", "desconectado"), "plug": ("ligado", "desligado"),
+    "power": ("ligado", "desligado"), "battery": ("fraca", "ok"),
+}
+
+
+def sensor_text(it):
+    """(valor, unidade) para mostrar um estado qualquer do HA."""
+    st = it.get("state")
+    if st is None:
+        return "–", ""
+    if it.get("domain") == "binary_sensor" and st in ("on", "off"):
+        pair = BINARY_PT.get(it.get("device_class"), ("ligado", "desligado"))
+        return pair[0] if st == "on" else pair[1], ""
+    if it.get("device_class") == "timestamp":
+        try:
+            t = datetime.fromisoformat(st).astimezone().replace(tzinfo=None)
+            dt = (t - datetime.now()).total_seconds()          # ex.: próximo pôr do sol (amanhã)
+            near = t.date() == datetime.now().date() or 0 <= dt < 24 * 3600
+            return (f"{t:%H:%M}" if near else f"{t:%d/%m %H:%M}"), ""
+        except ValueError:
+            pass
+    try:
+        v = float(st)
+    except (TypeError, ValueError):
+        return STATE_PT.get(st, st), ""
+    if v.is_integer() or abs(v) >= 100:
+        dec = 0
+    else:
+        dec = 1 if abs(v) >= 1 else 2
+    return num(v, dec), it.get("unit") or ""
+
+
+def _sensor_base_cols(w, n):
+    """Colunas "naturais": 2 quando o cartão é largo e há 4+ itens."""
+    max_cols = max(1, min(4, w // 185))
+    return min(max_cols, 2) if n >= 4 else 1
+
+
+def _sensor_grid(w, h, n):
+    """(colunas, linhas, fina?) do bloco Sensores para um cartão w x h com n itens."""
+    max_cols = max(1, min(4, w // 185))
+    thin = h < 76 or (n <= max_cols and h < 90)       # uma linha só, sem cabeçalho
+    if thin:
+        cols = max(1, min(max_cols, n))
+        return cols, max(1, min(-(-n // cols), (h - 8) // 26)), True
+    rows_fit = max(1, (h - 52) // 26)
+    cols = min(max_cols, max(-(-n // rows_fit), _sensor_base_cols(w, n)))
+    return cols, -(-n // cols), False
+
+
+def draw_sensors(draw, box, items):
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    w, h = x1 - x0, y1 - y0
+    n = len(items)
+    cols, rows, thin = _sensor_grid(w, h, max(1, n))
+    if not thin:
+        header(draw, x0 + 16, y0 + 14, ICON_GAUGE, "SENSORES")
+    if not items:
+        draw.text((x0 + 18, y0 + (h // 2 - 11 if thin else 48)), "nenhum sensor escolhido",
+                  font=font(18), fill=DIM)
+        return
+    row_h = 26
+    top = y0 + (h - rows * row_h) // 2 + 2 if thin else y0 + 44
+    col_w = (w - 32 - 20 * (cols - 1)) // cols
+    f_name, f_val, f_unit = font(17, "cond"), font(18, "bold"), font(15, "cond")
+    for i, it in enumerate(items[:cols * rows]):
+        col, row = divmod(i, rows)
+        x = x0 + 16 + col * (col_w + 20)
+        y = top + row * row_h
+        val, unit = sensor_text(it)
+        uw = draw.textlength(unit, font=f_unit) if unit else 0
+        val = fit(draw, val, f_val, max(30, col_w * 0.6 - uw))
+        vw = draw.textlength(val, font=f_val)
+        right = x + col_w
+        if unit:
+            draw.text((right - uw, y + 3), unit, font=f_unit, fill=MUTED)
+            right -= uw + 4
+        draw.text((right - vw, y), val, font=f_val, fill=TEXT)
+        draw.text((x, y + 2), fit(draw, it.get("name") or "", f_name, right - vw - 8 - x),
+                  font=f_name, fill=MUTED)
+
+
+RAIN_BAR = (34, 78, 128)
+
+
+def _day_short(d, today):
+    k = (d - today).days
+    if k == 0:
+        return "Hoje"
+    if k == 1:
+        return "Amanhã"
+    return DIAS_CURTOS[d.weekday()]
+
+
+def _rooms_footer(draw, x, right, y, rooms):
+    """Uma linha: "quarto 30,6° 70%   externa 23,5°" (nomes encurtam se não couber)."""
+    f_n, f_t, f_h = font(15, "cond"), font(15, "bold"), font(14, "cond")
+    for short in (False, True):
+        segs = []
+        for r in rooms[:3]:
+            nm = r["name"].split()[-1].lower() if short else r["name"]
+            t = "–" if r.get("temperature") is None else f"{num(r['temperature'], 1)}°"
+            hu = "" if r.get("humidity") is None else f"{num(r['humidity'])}%"
+            segs.append((nm, t, hu))
+        width = sum(draw.textlength(nm, font=f_n) + 5 + draw.textlength(t, font=f_t)
+                    + (5 + draw.textlength(hu, font=f_h) if hu else 0) for nm, t, hu in segs)
+        width += 14 * (len(segs) - 1)
+        if width <= right - x or short:
+            break
+    for nm, t, hu in segs:
+        if x >= right - 20:
+            break
+        draw.text((x, y + 1), nm, font=f_n, fill=MUTED)
+        x += draw.textlength(nm, font=f_n) + 5
+        draw.text((x, y), t, font=f_t, fill=TEXT)
+        x += draw.textlength(t, font=f_t)
+        if hu:
+            draw.text((x + 5, y + 1), hu, font=f_h, fill=ACCENT)
+            x += 5 + draw.textlength(hu, font=f_h)
+        x += 14
+
+
+def draw_forecast(draw, box, fc, now):
+    """Previsão detalhada: tempo de agora (+ cômodos, opcional) e um gráfico por dia com máx/mín,
+    ícone e chuva (barra em mm + chance %), no estilo do weather-chart-card."""
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    fc = fc or {}
+    w, h = x1 - x0, y1 - y0
+    cur = fc.get("current") or {}
+    days = fc.get("days") or []
+    rooms = fc.get("rooms") or []
+    # ---- agora: em cima (cartão estreito/alto) ou numa coluna à esquerda (cartão largo)
+    label, icon = CONDICOES.get(cur.get("condition"), (cur.get("condition") or "–", 0xF05D6))
+    temp = f"{num(cur.get('temperature'))}°" if cur.get("temperature") is not None else "–"
+    parts = []
+    if cur.get("apparent") is not None:
+        parts.append(f"sensação {num(cur['apparent'])}°")
+    if cur.get("humidity") is not None:
+        parts.append(f"{num(cur['humidity'])}%")
+    fs, fb, ft = font(15, "cond"), font(18, "bold"), font(42, "bold")
+
+    def details(x, y, avail):
+        line = " · ".join(parts)
+        if draw.textlength(line, font=fs) > avail and cur.get("apparent") is not None:
+            line = line.replace("sensação ", "sens. ")
+        if draw.textlength(line, font=fs) > avail and len(parts) > 1:
+            line = parts[-1]
+        draw.text((x, y), fit(draw, line, fs, avail), font=fs, fill=MUTED)
+
+    def room_lines(x, y, right, max_rows):
+        f_n, f_t, f_h = font(15, "cond"), font(17, "bold"), font(14, "cond")
+        lines = []
+        for r in rooms[:max_rows]:
+            t = "–" if r.get("temperature") is None else f"{num(r['temperature'], 1)}°"
+            hu = "" if r.get("humidity") is None else f"{num(r['humidity'])}%"
+            lines.append((r["name"], t, hu))
+        if not lines:
+            return 0
+        hw = max([draw.textlength(hu, font=f_h) for _, _, hu in lines] or [0])
+        tw_ = max(draw.textlength(t, font=f_t) for _, t, _ in lines)
+        nw = min(130, max(draw.textlength(nm, font=f_n) for nm, _, _ in lines))
+        if x is None:                                  # alinhado à direita
+            x = right - (nw + 8 + tw_ + (8 + hw if hw else 0))
+        else:
+            nw = min(nw, right - x - tw_ - hw - 16)
+        for k, (nm, t, hu) in enumerate(lines):
+            yy = y + k * 24
+            draw.text((x, yy + 2), fit(draw, nm, f_n, nw), font=f_n, fill=MUTED)
+            draw.text((x + nw + 8, yy), t, font=f_t, fill=TEXT)
+            if hu:
+                draw.text((right - draw.textlength(hu, font=f_h), yy + 3), hu, font=f_h, fill=ACCENT)
+        return right - x
+
+    side = w >= 600
+    if side:
+        lw = 236
+        draw.text((x0 + 12, y0 + 8), chr(icon), font=font(52, "icon"), fill=AMBER)
+        draw.text((x0 + 72, y0 + 8), temp, font=ft, fill=TEXT)
+        draw.text((x0 + 18, y0 + 66), fit(draw, label, fb, lw - 30), font=fb, fill=TEXT)
+        details(x0 + 18, y0 + 90, lw - 30)
+        if rooms:
+            room_lines(x0 + 18, y0 + 120, x0 + lw - 8, max(1, (h - 126) // 24))
+        draw.line([x0 + lw, y0 + 14, x0 + lw, y1 - 14], fill=(44, 50, 62), width=1)
+        dx0, dx1, head_h = x0 + lw + 8, x1 - 8, 0
+    else:
+        head_h = 64 if h >= 150 else 0
+        dx0, dx1 = x0 + 8, x1 - 8
+        if head_h:
+            draw.text((x0 + 12, y0 + 6), chr(icon), font=font(52, "icon"), fill=AMBER)
+            draw.text((x0 + 72, y0 + 6), temp, font=ft, fill=TEXT)
+            tx = x0 + 72 + draw.textlength(temp, font=ft) + 12
+            rw = room_lines(None, y0 + 12, x1 - 14, 2) + 16 if rooms and w >= 380 else 0
+            avail = x1 - 14 - rw - tx
+            if avail > 60:
+                draw.text((tx, y0 + 12), fit(draw, label, fb, avail), font=fb, fill=TEXT)
+                details(tx, y0 + 36, avail)
+        if rooms and not (head_h and w >= 380):       # sem espaço em cima: cômodos no rodapé
+            _rooms_footer(draw, x0 + 14, x1 - 14, y1 - 26, rooms)
+            y1 -= 24
+    if not days:
+        draw.text((dx0 + 8, y0 + head_h + 14), "sem previsão por dia", font=font(17), fill=DIM)
+        return
+    # ---- dias
+    top = y0 + head_h + (6 if head_h else 10)
+    # cartão muito alto (ex.: Tarefas escondidas): gráfico com no máx. 150 px, bloco centralizado
+    block_max = 46 + 150 + 30 + 8
+    if y1 - top > block_max + 20:
+        top += (y1 - top - block_max) // 2
+        y1 = top + block_max
+    n = max(1, min(len(days), 7, int(dx1 - dx0) // 60))
+    days = days[:n]
+    col = (dx1 - dx0) / n
+    today = now.date()
+    f_day, f_t, f_mm, f_pr = font(15, "condbold"), font(15, "bold"), font(13, "condbold"), font(12, "cond")
+    xs = [dx0 + col * (k + 0.5) for k in range(n)]
+    for k, d in enumerate(days):
+        lab = _day_short(d["date"], today)
+        draw.text((xs[k], top), lab, font=f_day, fill=ACCENT if lab == "Hoje" else MUTED, anchor="mt")
+        ic = CONDICOES.get(d.get("condition"), ("", 0xF05D6))[1]
+        draw.text((xs[k], top + 18), chr(ic), font=font(24, "icon"), fill=AMBER, anchor="mt")
+    rain_h = 30                      # linha de baixo: mm e %
+    c_top, c_bot = top + 46, y1 - 8 - rain_h
+    if c_bot - c_top >= 46:          # gráfico: linhas de máx/mín sobre barras de chuva
+        his = [d.get("high") for d in days]
+        los = [d.get("low") for d in days]
+        vals = [v for v in his + los if v is not None]
+        lo_v, hi_v = (min(vals), max(vals)) if vals else (0, 1)
+        if hi_v - lo_v < 4:
+            lo_v, hi_v = lo_v - 2, hi_v + 2
+        y_of = lambda v: c_bot - 20 - (v - lo_v) / (hi_v - lo_v) * (c_bot - c_top - 38)  # noqa: E731
+        mm_max = max([d.get("mm") or 0 for d in days] + [10])
+        for k, d in enumerate(days):                     # barras de chuva (fundo do gráfico)
+            mm = d.get("mm") or 0
+            if mm > 0.05:
+                bh = max(3, int((c_bot - c_top) * 0.5 * mm / mm_max))
+                bw = max(6, int(col * 0.42))
+                draw.rounded_rectangle([xs[k] - bw / 2, c_bot - bh, xs[k] + bw / 2, c_bot],
+                                       radius=3, fill=RAIN_BAR)
+        for series, color, above in ((his, AMBER, True), (los, ACCENT, False)):
+            pts = [(xs[k], y_of(v)) for k, v in enumerate(series) if v is not None]
+            if len(pts) > 1:
+                draw.line(pts, fill=color, width=3, joint="curve")
+            for (px, py), v in zip(pts, [v for v in series if v is not None]):
+                draw.ellipse([px - 3, py - 3, px + 3, py + 3], fill=color)
+                draw.text((px, py - 6 if above else py + 6), f"{num(v)}°", font=f_t,
+                          fill=TEXT if above else MUTED, anchor="mb" if above else "mt")
+    else:                            # pouca altura: máx/mín em texto
+        for k, d in enumerate(days):
+            t = f"{num(d.get('high'))}°/{num(d.get('low'))}°"
+            draw.text((xs[k], top + 48), t, font=font(14, "condbold"), fill=TEXT, anchor="mt")
+    for k, d in enumerate(days):     # chuva: mm e chance
+        mm, pr = d.get("mm"), d.get("prob")
+        if mm is not None:
+            draw.text((xs[k], y1 - 8 - rain_h + 2), (num(mm, 1) if mm < 10 else num(mm)) + " mm",
+                      font=f_mm, fill=ACCENT if mm >= 1 else DIM, anchor="mt")
+        if pr is not None:
+            draw.text((xs[k], y1 - 8 - rain_h + 17), f"{num(pr)}%", font=f_pr,
+                      fill=MUTED if pr >= 30 else DIM, anchor="mt")
+
+
+ICON_RAIN = 0xF0596       # weather-pouring
+
+
+def _pill(draw, x, y, text, fnt, color=TEXT, icon=None):
+    """Etiqueta escura sobre o mapa. Devolve a largura."""
+    tw = draw.textlength(text, font=fnt)
+    iw = 24 if icon else 0
+    draw.rounded_rectangle([x, y, x + tw + iw + 16, y + 26], radius=9, fill=BG)
+    if icon:
+        draw.text((x + 7, y + 3), chr(icon), font=font(18, "icon"), fill=ACCENT)
+    draw.text((x + 8 + iw, y + 4), text, font=fnt, fill=color)
+    return tw + iw + 16
+
+
+def draw_radar(draw, img, box, radar, now, idx=None):
+    """Mapa de chuva. radar = {"get": f(w, h) -> [(epoch, RGB)], "idx": quadro, "error": txt}."""
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    w, h = x1 - x0 + 1, y1 - y0 + 1
+    frames = []
+    if radar and radar.get("get"):
+        try:
+            frames = radar["get"](w, h) or []
+        except Exception as e:  # noqa: BLE001
+            print(f"render: radar: {e!r}", file=sys.stderr, flush=True)
+    if not frames:
+        header(draw, x0 + 16, y0 + 14, ICON_RAIN, "CHUVA")
+        msg = (radar or {}).get("error") or ("carregando…" if radar is None else "radar indisponível")
+        draw.text((x0 + 18, y0 + 48), msg,
+                  font=font(18), fill=DIM)
+        return
+    i = radar.get("idx") if idx is None else idx
+    i = len(frames) - 1 if i is None else max(0, min(len(frames) - 1, i))
+    t, frame = frames[i]
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=R, fill=255)
+    img.paste(frame, (x0, y0), mask)
+    if w < 340:                                # cartão pequeno (ex.: ao lado do clima)
+        _draw_radar_small(draw, box, frames, i)
+        return
+    _pill(draw, x0 + 10, y0 + 10, "CHUVA", font(14, "bold"), MUTED, ICON_RAIN)
+    if t is not None:
+        ago = max(0, int((time.time() - t) // 60))
+        when = datetime.fromtimestamp(t).strftime("%H:%M")
+        rel = "agora" if ago < 10 else f"há {ago} min"
+        _pill(draw, x0 + 10, y1 - 36, f"{when} · {rel}", font(15, "condbold"),
+              ACCENT if i == len(frames) - 1 else TEXT)
+    if len(frames) > 1:                        # linha do tempo: um tracinho por quadro
+        n = len(frames)
+        seg = min(14, max(4, (w - 60) // n - 3))
+        bx = x1 - 12 - n * (seg + 3)
+        draw.rounded_rectangle([bx - 6, y1 - 22, x1 - 8, y1 - 10], radius=6, fill=BG)
+        for k in range(n):
+            sx = bx + k * (seg + 3)
+            draw.rectangle([sx, y1 - 18, sx + seg, y1 - 14],
+                           fill=ACCENT if k == i else (DIM if k < i else (60, 66, 78)))
+
+
+def _draw_radar_small(draw, box, frames, i):
+    """Rótulos enxutos: ícone no canto, hora do quadro no outro, linha do tempo fina embaixo."""
+    x0, y0, x1, y1 = box
+    t = frames[i][0]
+    draw.rounded_rectangle([x0 + 8, y0 + 8, x0 + 36, y0 + 34], radius=9, fill=BG)
+    draw.text((x0 + 12, y0 + 11), chr(ICON_RAIN), font=font(20, "icon"), fill=ACCENT)
+    if t is not None:
+        ago = max(0, int((time.time() - t) // 60))
+        txt = datetime.fromtimestamp(t).strftime("%H:%M") + ("" if ago < 10 else f" · -{ago}'")
+        f = font(14, "condbold")
+        tw = draw.textlength(txt, font=f)
+        draw.rounded_rectangle([x1 - tw - 24, y0 + 8, x1 - 8, y0 + 32], radius=9, fill=BG)
+        draw.text((x1 - 16 - tw, y0 + 11), txt, font=f,
+                  fill=ACCENT if i == len(frames) - 1 else TEXT)
+    n = len(frames)
+    if n > 1:
+        left, right = x0 + 12, x1 - 12
+        draw.rounded_rectangle([left - 4, y1 - 16, right + 4, y1 - 6], radius=5, fill=BG)
+        seg = (right - left - 2 * (n - 1)) / n
+        for k in range(n):
+            sx = left + k * (seg + 2)
+            draw.rectangle([int(sx), y1 - 13, int(sx + seg), y1 - 10],
+                           fill=ACCENT if k == i else (DIM if k < i else (60, 66, 78)))
+
+
+def without_block(layout, portrait, block):
+    """Linhas sem `block` (linha que ficar vazia some). Se nada sobrar, devolve as linhas como
+    estão — nunca uma tela vazia."""
+    rows = effective_rows(layout, portrait)
+    out = [[b for b in r if b != block] for r in rows]
+    return [r for r in out if r] or rows
+
+
+ICON_WIFI_OFF = 0xF05AA      # wifi-off
+ICON_BELL_RING = 0xF009E     # bell-ring (aviso sem ícone)
+ICON_CHECK_CIRCLE = 0xF05E0  # check-circle ("sem avisos")
+ICON_INFO = 0xF02FC          # information
+NET_YELLOW = (255, 196, 0)
+NOTICES_H = 50               # altura da faixa Avisos
+
+
+def _mix(a, b, t):
+    """Cor entre a (t=0) e b (t=1)."""
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def banners_of(data):
+    """Avisos da faixa, em ordem: queda de rede primeiro, depois os temporários (o mais novo)."""
+    out = []
+    na = data.get("net_alert")
+    if na:
+        out.append({"text": na.get("text") or "SEM INTERNET", "icon": ICON_WIFI_OFF,
+                    "color": NET_YELLOW, "since": na.get("since"), "blink": True})
+    return out + list(data.get("notices") or [])
+
+
+def with_notices(rows):
+    """Sem a faixa Avisos na disposição: ela entra abaixo do relógio só enquanto houver aviso."""
+    if any("notices" in r for r in rows):
+        return rows
+    at = next((i + 1 for i, r in enumerate(rows) if "clock" in r), 0)
+    return rows[:at] + [["notices"]] + rows[at:]
+
+
+def draw_notices(draw, box, data, now):
+    banners = data.get("_banners") or []
+    if banners:
+        draw_banner(draw, box, banners[0], now, more=len(banners) - 1)
+    else:
+        draw_info(draw, box, data.get("info") or [], data)
+
+
+def draw_banner(draw, box, b, now, more=0):
+    """Aviso: selo redondo com ícone, título, horário à direita e a barrinha do tempo que
+    falta. Pisca a cada segundo: cheio na cor do aviso / escuro com contorno."""
+    x0, y0, x1, y1 = box
+    h = y1 - y0
+    color = tuple(b.get("color") or NET_YELLOW)
+    on = int(time.time()) % 2 == 0 if b.get("blink", True) else False
+    # cor clara (amarelo, laranja) leva letra escura; escura (azul, roxo) leva letra branca
+    ink = BG if 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2] > 150 else (255, 255, 255)
+    if on:
+        draw.rounded_rectangle([x0, y0, x1, y1], radius=R, fill=color)
+        title_c, sub_c, badge, icon_c = ink, _mix(color, ink, 0.72), ink, color
+    else:
+        draw.rounded_rectangle([x0, y0, x1, y1], radius=R, fill=_mix(CARD, color, 0.16),
+                               outline=color, width=2)
+        title_c, sub_c, badge, icon_c = TEXT, _mix(MUTED, color, 0.35), color, ink
+    cy = (y0 + y1) // 2
+    d = min(34, h - 14)
+    bx = x0 + 9
+    draw.ellipse([bx, cy - d // 2, bx + d, cy - d // 2 + d], fill=badge)
+    draw.text((bx + d / 2, cy + 1), chr(b.get("icon") or ICON_BELL_RING),
+              font=font(int(d * 0.64), "icon"), fill=icon_c, anchor="mm")
+    # direita: "+N" (outros avisos na fila) e o horário/há quanto tempo
+    since, sub = b.get("since"), b.get("sub")
+    if sub is None:
+        sub = ""
+        if since:
+            mins = max(0, int((now - since).total_seconds() // 60))
+            sub = f"desde {since:%H:%M}" + (f" · há {mins} min" if mins >= 1 else "")
+    fs = font(16, "cond")
+    right = x1 - 14
+    two = bool(b.get("msg"))              # 2 linhas: horário e "+N" sobem para a linha do título
+    ry = cy - 9 if two else cy
+    if sub:
+        draw.text((right, ry), sub, font=fs, fill=sub_c, anchor="rm")
+        right -= draw.textlength(sub, font=fs) + 12
+    if more > 0:
+        fp = font(14, "bold")
+        lbl = f"+{more}"
+        pw = draw.textlength(lbl, font=fp) + 14
+        draw.rounded_rectangle([right - pw, ry - 10, right, ry + 10], radius=10,
+                               fill=title_c if on else color)
+        draw.text((right - pw / 2, ry), lbl, font=fp, fill=color if on else ink, anchor="mm")
+        right -= pw + 10
+    tx = bx + d + 12
+    if b.get("msg"):                      # título + mensagem (ex.: vindo do notify.painel_quarto)
+        ft, fm = font(19, "condbold"), font(15, "cond")
+        draw.text((tx, cy - 2), fit(draw, b.get("text") or "Aviso", ft, right - tx), font=ft,
+                  fill=title_c, anchor="ls")
+        # a mensagem pode passar por baixo do horário: usa a largura toda
+        draw.text((tx, cy + 1), fit(draw, b["msg"], fm, x1 - 14 - tx), font=fm, fill=sub_c,
+                  anchor="lt")
+    else:                                 # texto longo: diminui a letra antes de cortar
+        text = b.get("text") or "Aviso"
+        for sz in (22, 20, 18, 17):
+            ft = font(sz, "condbold")
+            if draw.textlength(text, font=ft) <= right - tx:
+                break
+        draw.text((tx, cy), fit(draw, text, ft, right - tx), font=ft, fill=title_c, anchor="lm")
+    # tempo que falta (só avisos temporários)
+    if b.get("left") is not None:
+        bar_x0, bar_x1, by = x0 + R, x1 - R, y1 - 6
+        draw.rounded_rectangle([bar_x0, by, bar_x1, by + 2], radius=1,
+                               fill=_mix(color, ink, 0.4) if on else _mix(CARD, color, 0.3))
+        fill_x = bar_x0 + int((bar_x1 - bar_x0) * b["left"])
+        if fill_x > bar_x0 + 2:
+            draw.rounded_rectangle([bar_x0, by, fill_x, by + 2], radius=1,
+                                   fill=ink if on else color)
+
+
+def _info_chip(draw, it, compact=False):
+    """(largura, desenhar(x, cy)) de um item parado da faixa: ícone, nome e valor."""
+    val, unit = sensor_text(it)
+    c = 1 if compact else 0
+    fi, fn, fv, fu = font(19 - c, "icon"), font(16 - c, "cond"), font(18 - c, "bold"), font(14, "cond")
+    name = it.get("name") or ""
+    parts = [(chr(it.get("icon_code") or ICON_INFO), fi, ACCENT, 6 - c),
+             (name, fn, MUTED, 6 - c), (val, fv, TEXT, 3), (unit, fu, MUTED, 0)]
+    parts = [p for p in parts if p[0]]
+    parts[-1] = parts[-1][:3] + (0,)
+    w = sum(draw.textlength(t, font=f) + gap for t, f, _, gap in parts)
+
+    def paint(x, cy):
+        for t, f, c, gap in parts:
+            draw.text((x, cy + (1 if f is fi else 0)), t, font=f, fill=c, anchor="lm")
+            x += draw.textlength(t, font=f) + gap
+    return w, paint
+
+
+def draw_info(draw, box, items, data):
+    """Faixa parada: informações gerais, espalhadas na largura; se não couberem, revezam
+    a cada atualização da tela (bolinhas à direita)."""
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    cy = (y0 + y1) // 2
+    if not items:
+        draw.text((x0 + 16, cy + 1), chr(ICON_CHECK_CIRCLE), font=font(20, "icon"), fill=DIM,
+                  anchor="lm")
+        draw.text((x0 + 44, cy), "Sem avisos", font=font(17, "cond"), fill=MUTED, anchor="lm")
+        return
+    left, right = x0 + 14, x1 - 14
+    for compact, GAP in ((False, 22), (True, 16)):        # tenta caber tudo, apertando um pouco
+        chips = [_info_chip(draw, it, compact) for it in items]
+        if sum(c[0] for c in chips) + GAP * (len(chips) - 1) <= right - left:
+            break
+    if sum(c[0] for c in chips) + GAP * (len(chips) - 1) <= right - left:
+        pages = [chips]                                   # tudo cabe: uma página só
+    else:
+        pages, cur, used = [], [], 0
+        for c in chips:
+            need = c[0] + (GAP if cur else 0)
+            if cur and used + need > right - left - 40:  # reserva para as bolinhas
+                pages.append(cur)
+                cur, used, need = [], 0, c[0]
+            cur.append(c)
+            used += need
+        pages.append(cur)
+    n = len(pages)
+    k = int(time.time() // max(1, data.get("interval") or 5)) % n if n > 1 else 0
+    data["_info_pages"] = n
+    row = pages[k]
+    if n > 1:
+        right -= _dots(draw, (k, n), right, cy) + 10
+    widths = [c[0] for c in row]
+    if n == 1 and len(row) > 1:                           # espalha na largura
+        gap = min(60, (right - left - sum(widths)) / (len(row) - 1))
+    else:
+        gap = GAP
+    total = sum(widths) + gap * (len(row) - 1)
+    x = left + ((right - left) - total) / 2 if n == 1 else left
+    for i, ((_, paint), wi) in enumerate(zip(row, widths)):
+        paint(x, cy)
+        if i < len(row) - 1:
+            sx = x + wi + gap / 2
+            draw.line([(sx, cy - 9), (sx, cy + 9)], fill=_mix(CARD, MUTED, 0.35), width=1)
+        x += wi + gap
+
+
+def radar_tile(data, box, idx, now=None):
+    """Só o cartão do radar no quadro `idx` (para a animação colar sobre a tela pronta)."""
+    x0, y0, x1, y1 = box
+    tile = Image.new("RGB", (x1 - x0 + 1, y1 - y0 + 1), BG)
+    draw_radar(ImageDraw.Draw(tile), tile, (0, 0, x1 - x0, y1 - y0), data.get("radar"),
+               now or datetime.now(), idx)
+    return tile
+
+
+# ------------------------------------------------------------------- layout
+BLOCK_TYPES = ("clock", "weather", "forecast", "energy", "rooms", "people", "agenda", "sensors",
+               "radar", "notices")
+CLOCK_STYLES = ("big", "compact", "strip")
+MAX_PER_ROW = {False: 3, True: 2}          # paisagem / retrato
+MAX_ROWS = 8
+DEFAULT_LAYOUTS = {
+    False: [["clock", "weather"], ["energy", "rooms", "people"], ["agenda"]],
+    True: [["clock"], ["weather"], ["energy"], ["rooms", "people"], ["agenda"]],
+}
+WEIGHT = {"clock": 1.6, "forecast": 1.6}                   # relógio mais largo que os outros (470 x 294)
+# altura preferida (paisagem, retrato); agenda/radar (ou sensores) crescem com o que sobrar
+PREF_H = {"weather": (120, 136), "energy": (158, 160), "rooms": (158, 140),
+          "people": (158, 140), "agenda": (70, 70), "radar": (150, 200),
+          "forecast": (210, 250)}
+CLOCK_H = {"big": (156, 136), "compact": (104, 104), "strip": (46, 46)}
+
+
+def effective_rows(layout, portrait):
+    """Linhas de blocos válidas; sem layout = o padrão da orientação. No retrato, uma linha
+    com 3 blocos vira duas (máx. 2 por linha)."""
+    mx = MAX_PER_ROW[bool(portrait)]
+    rows = []
+    for r in layout or []:
+        r = [b for b in (r if isinstance(r, (list, tuple)) else []) if b in BLOCK_TYPES]
+        rows += [r[i:i + mx] for i in range(0, len(r), mx)]
+    rows = [r for r in rows if r][:MAX_ROWS]
+    return rows or [list(r) for r in DEFAULT_LAYOUTS[bool(portrait)]]
+
+
+def _sensor_pref(w, n):
+    if n <= max(1, min(4, w // 185)):
+        return 46                                  # cabem numa linha: faixa fina
+    return 44 + 26 * -(-n // _sensor_base_cols(w, n)) + 8
+
+
+def _pref(block, w, portrait, data):
+    if block == "notices":
+        return NOTICES_H
+    if block == "clock":
+        return CLOCK_H.get(data.get("clock_style"), CLOCK_H["big"])[portrait]
+    if block == "radar" and w < 340:               # pequeno, dividindo a linha: altura do clima
+        return PREF_H["weather"][portrait]
+    if block == "sensors":
+        return _sensor_pref(w, len(data.get("sensors") or []) or 1)
+    return PREF_H[block][portrait]
+
+
+def _widths(row, total_w):
+    avail = total_w - M * (len(row) + 1)
+    wts = [WEIGHT.get(b, 1.0) for b in row]
+    ws = [int(avail * wt / sum(wts)) for wt in wts[:-1]]
+    return ws + [avail - sum(ws)]
+
+
+def layout_boxes(rows, size, data):
+    """[(bloco, (x0, y0, x1, y1)), ...] para as linhas dadas."""
+    sw, sh = size
+    portrait = int(sh > sw)
+    widths = [_widths(r, sw) for r in rows]
+    # Pessoas acompanha as colunas da linha de cima quando ela tem o mesmo nº de blocos
+    # (ex.: Previsão + Chuva em cima de Energia + Pessoas → Pessoas fica da largura do mapa)
+    for i in range(1, len(rows)):
+        if "people" in rows[i] and len(rows[i]) == len(rows[i - 1]) > 1:
+            widths[i] = list(widths[i - 1])
+    prefs = [max(_pref(b, w, portrait, data) for b, w in zip(r, ws))
+             for r, ws in zip(rows, widths)]
+    avail = sh - M * (len(rows) + 1)
+    total = sum(prefs)
+    if total > avail:                                  # não cabe: encolhe tudo por igual
+        heights = [max(30, int(p * avail / total)) for p in prefs]
+    else:                                              # sobra: vai para a agenda, senão para os
+        heights = list(prefs)                          # sensores, senão estica todas as linhas
+        grow = ([i for i, r in enumerate(rows) if "agenda" in r or r == ["radar"]]
+                or [i for i, r in enumerate(rows) if "sensors" in r]
+                or [i for i, r in enumerate(rows) if "forecast" in r]   # Tarefas escondidas
+                or [i for i, r in enumerate(rows) if not {"clock", "notices"} & set(r)]
+                or list(range(len(rows))))
+        extra = avail - total
+        for k, i in enumerate(grow):
+            heights[i] += extra // len(grow) + (extra % len(grow) if k == len(grow) - 1 else 0)
+    heights[-1] += avail - sum(heights)                # fecha a conta no pixel
+    out, y = [], M
+    for r, ws, h in zip(rows, widths, heights):
+        x = M
+        for b, w in zip(r, ws):
+            out.append((b, (x, y, x + w, y + h)))
+            x += w + M
+        y += h + M
+    return out
+
+
+def blocks_in(layout, portrait):
+    """Conjunto de blocos que aparecem na tela (para coletar/assinar só o necessário)."""
+    return {b for r in effective_rows(layout, portrait) for b in r}
+
+
+def _draw_block(d, block, box, data, now, extras, tile=None):
+    if block == "notices":
+        draw_notices(d, box, data, now)
+    elif block == "radar":
+        draw_radar(d, tile, box, data.get("radar"), now)
+    elif block == "clock":
+        draw_clock(d, box, now, extras.pop("warning", None), extras.pop("page", None),
+                   data.get("clock_style") or "big")
+    elif block == "weather":
+        draw_weather(d, box, data.get("weather"))
+    elif block == "forecast":
+        draw_forecast(d, box, data.get("forecast"), now)
+    elif block == "energy":
+        draw_energy(d, box, data.get("energy") or {})
+    elif block == "rooms":
+        draw_rooms(d, box, data.get("rooms") or [])
+    elif block == "people":
+        draw_people(d, box, data.get("people") or [], data)
+    elif block == "sensors":
+        draw_sensors(d, box, data.get("sensors") or [])
+    elif data.get("agenda_mode") == "todo":
+        draw_todos(d, box, data.get("todos") or [], now)
+    else:
+        draw_agenda(d, box, data.get("events") or [], now)
+
+
+def render(data, portrait=False):
+    """Desenha a tela em pé (800x480 paisagem ou 480x800 retrato). A rotação para o
+    painel físico (sempre 800x480) é feita por quem chama."""
+    now = data.get("now") or datetime.now()
+    size = (H, W) if portrait else (W, H)
+    img = Image.new("RGB", size, BG)
+    rows = effective_rows(data.get("layout"), portrait)
+    data["_banners"] = banners_of(data)               # queda de rede / avisos temporários
+    if data["_banners"]:
+        rows = with_notices(rows)
+    # aviso e bolinhas de página vão no primeiro relógio; sem relógio, num canto da tela
+    extras = {"warning": data.get("warning"), "page": data.get("page")}
+    for block, (x0, y0, x1, y1) in layout_boxes(rows, size, data):
+        # cada bloco num recorte próprio: nada vaza para o vizinho
+        tile = Image.new("RGB", (x1 - x0 + 1, y1 - y0 + 1), BG)
+        try:
+            _draw_block(ImageDraw.Draw(tile), block, (0, 0, x1 - x0, y1 - y0), data, now, extras,
+                        tile)
+        except Exception as e:  # noqa: BLE001  — um bloco com problema não derruba a tela
+            print(f"render: bloco {block}: {e!r}", file=sys.stderr, flush=True)
+        img.paste(tile, (x0, y0))
+        if block == "radar" and "_radar_box" not in data:
+            data["_radar_box"] = (x0, y0, x1, y1)        # para a animação redesenhar só ele
+    d = ImageDraw.Draw(img)
+    if extras.get("warning"):
+        fw = font(14, "bold")
+        t = fit(d, extras["warning"], fw, size[0] // 2)
+        tw = d.textlength(t, font=fw)
+        d.rounded_rectangle([size[0] - tw - 34, 4, size[0] - 6, 28], radius=10, fill=RED)
+        d.text((size[0] - 20 - tw, 7), t, font=fw, fill=TEXT)
+    if extras.get("page"):
+        _dots(d, extras["page"], size[0] - 2, size[1] - 6)
+    return img
+
+
+def sample_data():
+    now = datetime(2026, 11, 27, 23, 58)
+    return {
+        "now": now,
+        "weather": {"condition": "cloudy", "temperature": 22.3, "apparent": 22.6,
+                    "humidity": 78, "high": 27, "low": 19},
+        "energy": {"power": 363.1, "kwh": 14.106, "cost": 14.106 * 1.2445,
+                   "devices": [
+                       {"name": "Computador", "power": 75.4, "kwh": 1.84},
+                       {"name": "Ar do quarto", "power": 2.64, "kwh": 0.06},
+                       {"name": "Switch", "power": 13.3, "kwh": 0.32},
+                   ]},
+        "rooms": [
+            {"name": "Meu quarto", "temperature": 31.5, "humidity": 48.9},
+            {"name": "Externa", "temperature": 21.9},
+        ],
+        "people": [
+            {"name": "Ana", "state": "home"},
+            {"name": "Bruno", "state": "not_home"},
+            {"name": "Carla", "state": "home"},
+        ],
+        "events": [
+            {"summary": "Aniversário da Carla", "start": now.replace(hour=0, minute=0),
+             "all_day": True},
+            {"summary": "Mercado", "start": now + timedelta(hours=10, minutes=2)},
+            {"summary": "Dentista — Dr. Paulo, consultório centro",
+             "start": now + timedelta(days=1, hours=-9)},
+            {"summary": "Feriado municipal", "start": now + timedelta(days=4), "all_day": True},
+            {"summary": "Revisão do carro", "start": now + timedelta(days=5, hours=-14)},
+        ],
+    }
+
+
+if __name__ == "__main__":
+    if "--preview" in sys.argv:
+        sd = sample_data()
+        if "--pages" in sys.argv:
+            sd["page"] = (1, 3)
+        if "--todo" in sys.argv:
+            n = sd["now"]
+            sd["agenda_mode"] = "todo"
+            sd["todos"] = [
+                {"summary": "Pagar conta de luz", "due": n - timedelta(days=1)},
+                {"summary": "Comprar ração", "due": n.replace(hour=0, minute=0)},
+                {"summary": "Ligar para o dentista", "due": n + timedelta(hours=10), "has_time": True},
+                {"summary": "Revisar automação do porta-retrato", "due": n + timedelta(days=3)},
+                {"summary": "Trocar filtro do ar-condicionado"},
+                {"summary": "Atualizar firmware do Deco"},
+                {"summary": "Organizar fotos"},
+            ]
+        sd["sensors"] = [
+            {"name": "Sala", "state": "24.6", "unit": "°C", "domain": "sensor"},
+            {"name": "Porta da frente", "state": "off", "domain": "binary_sensor",
+             "device_class": "door"},
+            {"name": "Caixa d'água", "state": "82", "unit": "%", "domain": "sensor"},
+            {"name": "Internet", "state": "312.4", "unit": "Mbit/s", "domain": "sensor"},
+            {"name": "Ar da sala", "state": "cool", "domain": "climate"},
+            {"name": "Bateria iPhone", "state": "57", "unit": "%", "domain": "sensor"},
+        ]
+        # --layout 'clock,weather/energy,rooms,people/agenda'  --clock big|compact|strip
+        # --sensors N (quantos sensores de exemplo)
+        args = sys.argv
+        if "--layout" in args:
+            sd["layout"] = [r.split(",") for r in args[args.index("--layout") + 1].split("/")]
+        if "--clock" in args:
+            sd["clock_style"] = args[args.index("--clock") + 1]
+        if "--sensors" in args:
+            sd["sensors"] = sd["sensors"][:int(args[args.index("--sensors") + 1])]
+        if "--radar" in args:
+            def fake(w, h):
+                out = []
+                for k in range(13):
+                    im = Image.new("RGB", (w, h), (36, 38, 42))
+                    dd = ImageDraw.Draw(im)
+                    cx = int(w * (0.2 + 0.05 * k))
+                    dd.ellipse([cx - 60, h // 2 - 40, cx + 60, h // 2 + 40], fill=(40, 120, 220))
+                    out.append((time.time() - (12 - k) * 600, im))
+                return out
+            sd["radar"] = {"get": fake, "idx": None}
+        if "--forecast" in args:
+            today = sd["now"].date()
+            rows_ = [("rainy", 26.9, 21.5, 5.38, 60), ("rainy", 24.6, 22.7, 4.66, 45),
+                     ("cloudy", 26.1, 23.2, 6.71, 55), ("cloudy", 28.1, 23.4, 1.15, 35),
+                     ("lightning-rainy", 33.6, 24.2, 24.38, 75), ("rainy", 25.8, 20.8, 10.48, 50),
+                     ("cloudy", 23.7, 21.2, 0.01, 15)]
+            sd["forecast"] = {"current": sd["weather"], "rooms": sd["rooms"],
+                              "days": [{"date": today + timedelta(days=k), "condition": c, "high": a,
+                                        "low": b, "mm": m, "prob": pr}
+                                       for k, (c, a, b, m, pr) in enumerate(rows_)]}
+        if "--warn" in args:
+            sd["warning"] = "sem conexão com o HA"
+        img = render(sd, portrait="--portrait" in sys.argv)
+        img.save(sys.stdout.buffer, "PNG")

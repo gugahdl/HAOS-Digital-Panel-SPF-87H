@@ -1,0 +1,109 @@
+# Mudanças
+
+## 0.16.0 — 29/11/2026
+
+- **Agora se chama Painel do quarto:** muda o nome do add-on, o painel do menu e os textos. Também mudam:
+  - os ajudantes: `input_number.painel_quarto_brilho` e `input_boolean.painel_quarto_tela`;
+  - o notify: `notify.painel_quarto`;
+  - o evento: `painel_quarto_aviso`.
+
+- **Faixa de avisos fixa (bloco "Avisos"):** fica no mesmo lugar (ex.: logo abaixo da data), então a
+  tela não pula quando chega um aviso.
+  - Sem aviso, mostra as informações que você escolher (até 6), ex.: nascer e pôr do sol e a luz do quarto.
+    Se não couberem, elas se revezam.
+  - Com aviso, ele entra por cima com ícone, título, horário e uma barrinha do tempo que falta,
+    piscando a cada 1 s.
+- **`notify.painel_quarto`:** o Painel do quarto virou destino de notificação, igual ao iPhone. Use
+  `title` e `message` como sempre: título em cima e mensagem embaixo; só mensagem vira o título.
+  - Emoji no começo do título vira o ícone (☕ → xícara).
+  - Opcional em `data`: `icone`, `cor`, `segundos`.
+  - Vem do pacote `/config/packages/painel_quarto.yaml`.
+- **Avisos de qualquer automação:** também dá para disparar o evento `painel_quarto_aviso` (texto,
+  ícone, cor, segundos). O café pronto já usa isso: azul por 1 min.
+- Texto comprido diminui a letra antes de ser cortado.
+- **A tela obedece direto o interruptor "Painel do quarto"**: desligado, fica apagada mesmo que alguma
+  automação mude o brilho.
+- Correção: ao começar a acompanhar uma entidade nova (ex.: depois de salvar a configuração), o
+  add-on demorava a perceber, e às vezes nunca percebia. Agora confere a cada 10 s.
+- **Cores:** azul (com letra branca) é o padrão. Amarelo e vermelho ficam para emergências; a queda
+  de rede continua amarela e agora também aparece na faixa.
+- Novo cartão "Faixa de avisos" no editor, com o modelo da automação e o botão **Testar**.
+- Horários como "pôr do sol de amanhã" aparecem só como HH:MM.
+
+## 0.15.0 — 29/11/2026
+
+- **Aviso de queda de rede:** faixa amarela "SEM INTERNET" logo abaixo do relógio, que **pisca a
+  cada 1 s** e mostra desde quando a rede caiu. Só aparece enquanto o sensor escolhido indicar
+  queda (conectividade desligada, ou "problema" ligado). Sem leitura do sensor (ex.: HA
+  reiniciando) não conta. Novo cartão "Aviso de queda de rede" no editor (sensor e texto). Vem
+  desligado até escolher o sensor.
+- **Tarefas/Agenda só quando você está:** nova opção "Quando aparece" no cartão Agenda/Tarefas:
+  sempre, ou só enquanto um sensor indicar presença (ligado / em casa), com um tempo para
+  continuar aparecendo depois. Se o sensor ficar sem
+  leitura, o bloco aparece.
+- Sem as Tarefas, a Previsão e o mapa crescem para ocupar o espaço, com o gráfico de no máximo
+  150 px (centralizado), para não esticar.
+
+## 0.14.0 — 29/11/2026
+
+- **Pessoas: opção "Mostrar só quem está em casa"** (cartão Pessoas do editor). Quem sai some da
+  lista e volta quando chega. O número no canto do cartão diz quantos estão em casa.
+- **A letra encolhe conforme entram nomes.** Até 4 nomes, letra grande; com 5, menor. Se não
+  couber, os nomes se revezam a cada atualização da tela (5 s), com bolinhas indicando a página.
+  Os nomes nunca aparecem cortados.
+- **Cartão Pessoas alinhado com o de cima.** Quando a linha de cima tem o mesmo número de blocos
+  (ex.: Previsão + Chuva sobre Energia + Pessoas), as colunas ficam alinhadas e o Pessoas fica
+  da largura do mapa. Com isso, a Energia ganha espaço e mostra o kWh de cada aparelho.
+- Até 12 pessoas na lista (antes eram 8).
+
+## 0.13.1 — 29/11/2026
+
+- **A tela desligada continua desligada depois de religar o porta-retrato.** Em cada conexão, a
+  primeira imagem leva o brilho (é o que o firmware com o Patch B precisa para apagar a tela).
+  Antes, se o brilho salvo no aparelho fosse igual ao do HA, ele não era reenviado, e a tela
+  voltava acesa.
+- **Se o HA reiniciar ou ficar sem resposta, a tela fica como estava.** Antes, sem leitura do HA,
+  ela voltava para "ligada, brilho 70", o que acendia uma tela desligada.
+- Ao iniciar, o add-on não manda mais brilho 70 antes de ler o HA. Até ler, o porta-retrato fica
+  com o brilho dele.
+
+## 0.13.0 — 28/11/2026
+
+- **Pessoas escolhidas diretamente:** o cartão Pessoas do editor virou uma lista que você monta.
+  - "+ Adicionar pessoa…" oferece as pessoas do HA e também os celulares que não têm pessoa (ex.: "iPhone da avó").
+  - Cada pessoa tem um apelido opcional (ex.: "Mãe"); vazio = primeiro nome.
+  - ▲ ▼ mudam a ordem e ✕ tira. Na tela, quem está em casa continua vindo primeiro.
+  - Lista vazia = todas as pessoas com rastreador, como antes.
+- A tela não corta mais o apelido no primeiro espaço ("Vó Ana" aparece inteiro).
+- A lista antiga de pessoas é convertida sozinha, sem perder nada.
+
+## 0.12.0 — 28/11/2026
+
+- Novo bloco **Previsão (dias)**, no estilo do weather-chart-card: máxima e mínima em gráfico e barras de chuva (mm e %) por dia, com até 7 dias.
+- A fonte é uma entidade `weather` com previsão diária.
+- Os cômodos (quarto, umidade, externa) podem aparecer dentro da Previsão.
+
+## 0.11.0 — 28/11/2026
+
+- O bloco **Chuva** aparece só quando está chovendo ou vai chover (automático), quando você manda mostrar sempre, ou quando uma entidade estiver ligada.
+- Se o radar ficar ao lado de outro bloco, ele usa um modo pequeno.
+
+## 0.10.0 — 28/11/2026
+
+- **Energia** com até 6 aparelhos (2 colunas quando cabe).
+- Novo bloco **Chuva**: radar RainViewer animado sobre o mapa.
+
+## 0.9.0 — 28/11/2026
+
+- **Disposição livre:** cada página monta suas linhas com 1 a 3 blocos.
+- Relógio grande, compacto ou em faixa fina.
+- Novo bloco **Sensores** (até 8).
+
+## 0.8.0 — 28/11/2026
+
+- Até 3 **páginas** que se revezam na tela.
+- **Retrato** (em pé) e tela invertida.
+- Agenda pode mostrar **tarefas** em vez do calendário.
+- Painel de edição "Porta-retrato" no menu do HA, com prévia.
+- A tela atualiza em tempo real.
+- Brilho e tela ligada/desligada pelos ajudantes do HA.

@@ -1,0 +1,1675 @@
+#!/usr/bin/env python3
+"""Add-on HAOS: tela própria (800x480) no Painel do quarto Samsung SPF-87H.
+
+  * Dashboard: lê estados pela API do HA (token automático do Supervisor),
+    desenha a tela com Pillow (render.py) a cada `interval` s, alinhado ao
+    relógio para a hora virar no segundo certo.
+  * Frame: espera o Painel do quarto no USB, manda imagem NA HORA (ele sai do
+    modo monitor ~9,5 s depois de enumerar se nada chegar) e reenvia a
+    última imagem a cada `keepalive` s ou assim que houver uma nova.
+  * Web: painel "Painel do quarto" no menu do HA (Ingress) para editar o
+    conteúdo dos blocos, com prévia. Salva em /data/layout.json.
+"""
+import copy
+import ctypes.util
+import json
+import os
+import re
+import struct
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+
+import usb.backend.libusb1 as libusb1
+import usb.core
+import usb.util
+import websocket
+
+import radar
+import render
+
+OPTIONS_FILE = "/data/options.json"
+LAYOUT_FILE = "/data/layout.json"
+EDITOR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "editor.html")
+API = "http://supervisor/core/api"
+WS_URL = "ws://supervisor/core/websocket"
+INGRESS_PORT = 8099
+INGRESS_PEERS = ("172.30.32.2", "127.0.0.1")   # Supervisor (Ingress) e testes locais
+CORE_PEER = "172.30.32.1"    # o HA (rede do host) chegando em http://local-spf-frame:8099 — só /api/notify
+VENDOR = 0x04E8
+PID_STORAGE = 0x2033
+PID_MONITOR = 0x2034
+ENDPOINT_OUT = 0x02
+
+DEFAULTS = {
+    "weather_entity": "weather.forecast_home",
+    "forecast_entity": "",          # vazio = o mesmo do weather_entity
+    "power_entity": "",
+    "energy_today_entity": "",
+    "tariff_entity": "",
+    "devices": [],                 # [{"name": "", "power": "sensor.x", "energy": "sensor.y"}]
+    "rooms": [],                   # [{"name": "", "temperature": "sensor.x", "humidity": ""}]
+    "people": [],
+    "people_only_home": False,     # Pessoas: mostra só quem está em casa
+    "calendars": [],
+    "agenda_days": 7,
+    "agenda_hide": [],
+    "interval": 5,       # mínimo entre redesenhos quando um sensor muda
+    "brightness_entity": "input_number.painel_quarto_brilho",
+    "screen_entity": "input_boolean.painel_quarto_tela",
+    "orientation": "landscape",
+    "agenda_mode": "calendar",     # "calendar" ou "todo" (bloco de baixo)
+    "todo_lists": [],              # vazio = todas as todo.* com itens
+    "layout": [],                  # linhas de blocos; vazio = padrão da orientação
+    "clock_style": "big",          # "big" | "compact" | "strip" (faixa fina)
+    "sensors": [],                 # bloco Sensores: [{"name": "", "entity": "sensor.x"}]
+    "radar": {},                   # bloco Chuva (preenchido com DEFAULT_RADAR abaixo)
+    "daily_entity": "",            # bloco Previsão: previsão por dia (vazio = weather_entity)
+    "forecast_rooms": True,        # bloco Previsão mostra os cômodos (quarto/umidade/externa)
+}
+MAX_SENSORS = 8
+MAX_PEOPLE = 12                    # pessoas: {name, entity} — person.* ou device_tracker.*
+MAX_DEVICES = 6                   # energia: 4–6 aparecem em 2 colunas se o cartão for largo
+# mapa de chuva: lat/lon vazios = local da casa (zone.home); zoom 8 como o weather-radar-card
+DEFAULT_RADAR = {"lat": "", "lon": "", "zoom": 8, "animate": True, "frame_ms": 500,
+                 "past_minutes": 120, "labels": True,
+                 # quando mostrar o bloco: "always" | "auto" (chuva agora ou prevista) | "entity"
+                 "show": "auto", "show_entity": "",
+                 "rain_entity": "",   # mm/h agora (> 0 = chovendo), ex.: sensor.openweathermap_rain
+                 "radius_km": 25,     # radar: chuva a até X km da casa
+                 "min_mm": 0.5,       # previsão (weather de previsão, por hora): soma >= X mm
+                 "hours": 3,          # ... nas próximas X horas
+                 "hold_min": 30}      # continua aparecendo X min depois que a condição acaba
+RADAR_SHOW = ("always", "auto", "entity")
+# faixa de queda de rede (vale para todas as páginas): aparece só quando `entity` indica problema
+DEFAULT_NET_ALERT = {"entity": "", "text": "SEM INTERNET"}
+DEFAULTS["net_alert"] = dict(DEFAULT_NET_ALERT)
+# bloco Tarefas/Agenda: "always" | "entity" (só enquanto a entidade indica presença + hold_min)
+DEFAULT_AGENDA_SHOW = {"mode": "always", "entity": "", "hold_min": 10}
+DEFAULTS["agenda_show"] = dict(DEFAULT_AGENDA_SHOW)
+PRESENT = {"on", "home", "true", "detected", "occupied", "open", "playing"}
+NET_BAD = {"off", "offline", "disconnected", "down", "false", "not_home", "error"}
+
+
+def net_problem(st):
+    """A entidade de rede indica queda? `unknown`/`unavailable` (ex.: HA reiniciando) não contam."""
+    if not st:
+        return False
+    s = str(st.get("state", "")).lower()
+    if s in ("unknown", "unavailable", ""):
+        return False
+    if (st.get("attributes") or {}).get("device_class") == "problem":
+        return s == "on"
+    return s in NET_BAD
+
+
+def _changed_at(st):
+    try:
+        return datetime.fromisoformat(st["last_changed"]).astimezone().replace(tzinfo=None)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+# ---- faixa "Avisos": informações gerais paradas + notificações temporárias por cima
+MAX_INFO = 6
+DEFAULTS["info_items"] = []          # [{name, entity}] mostrados quando não há aviso
+NOTICE_EVENT = "painel_quarto_aviso"
+NOTICE_COLORS = {
+    "amarelo": (255, 196, 0), "laranja": (255, 140, 40), "vermelho": (240, 72, 64),
+    "verde": (64, 200, 112), "azul": (64, 150, 255), "ciano": (40, 200, 220),
+    "roxo": (170, 110, 255), "rosa": (255, 100, 170), "branco": (230, 232, 236),
+}
+MDI_CSS = "/app/mdi.css"
+# ícone de um item parado da faixa sem `icon` próprio: por device_class, senão por domínio
+INFO_ICONS = {
+    "temperature": "thermometer", "humidity": "water-percent", "power": "flash",
+    "energy": "lightning-bolt", "illuminance": "brightness-5", "timestamp": "clock-outline",
+    "battery": "battery", "connectivity": "lan-connect", "door": "door", "window": "window-open",
+    "motion": "motion-sensor", "occupancy": "home-account", "monetary": "cash",
+    "precipitation": "weather-rainy", "wind_speed": "weather-windy", "pressure": "gauge",
+    "sun": "white-balance-sunny", "person": "account", "device_tracker": "cellphone",
+    "light": "lightbulb", "switch": "power-plug", "input_boolean": "toggle-switch",
+    "climate": "thermostat", "media_player": "play-circle", "weather": "weather-partly-cloudy",
+    "todo": "clipboard-list", "calendar": "calendar", "binary_sensor": "checkbox-blank-circle",
+    "sensor": "information-outline",
+    "sensor.sun_next_rising": "weather-sunset-up", "sensor.sun_next_setting": "weather-sunset-down",
+    "sensor.sun_next_dawn": "weather-sunset-up", "sensor.sun_next_dusk": "weather-sunset-down",
+}
+MDI_FALLBACK = {"coffee": 0xF0176, "bell-ring": 0xF009E, "bell": 0xF009A, "alert": 0xF0026,
+                "information": 0xF02FC, "check-circle": 0xF05E0, "food": 0xF025A,
+                "washing-machine": 0xF072A, "wifi-off": 0xF05AA, "timer-outline": 0xF051B}
+_MDI = None
+
+
+def mdi_code(name):
+    """'mdi:coffee' / 'coffee' → código do ícone na fonte MDI (None se não existir)."""
+    global _MDI
+    if _MDI is None:
+        _MDI = dict(MDI_FALLBACK)
+        try:
+            with open(MDI_CSS, encoding="utf-8") as f:
+                for m in re.finditer(r'\.mdi-([a-z0-9-]+)::before\s*\{\s*content:\s*"\\([0-9A-Fa-f]+)"',
+                                     f.read()):
+                    _MDI[m.group(1)] = int(m.group(2), 16)
+        except OSError:
+            pass
+    name = str(name or "").strip().lower()
+    return _MDI.get(name[4:] if name.startswith("mdi:") else name)
+
+
+def notice_color(v):
+    if isinstance(v, (list, tuple)) and len(v) == 3:
+        try:
+            return tuple(max(0, min(255, int(c))) for c in v)
+        except (TypeError, ValueError):
+            pass
+    s = str(v or "").strip().lower()
+    if re.fullmatch(r"#?[0-9a-f]{6}", s):
+        s = s.lstrip("#")
+        return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4))
+    return NOTICE_COLORS.get(s, NOTICE_COLORS["azul"])   # amarelo/vermelho: emergências
+
+
+class Notices:
+    """Avisos temporários (evento `painel_quarto_aviso` do HA ou botão Testar do painel)."""
+    MAX = 5
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._items = []
+        self.wake = None                 # Event do Dashboard (ligado no main)
+
+    def add(self, d, origin="evento do HA"):
+        d = d if isinstance(d, dict) else {}
+        g = lambda *ks: next((d[k] for k in ks if d.get(k) not in (None, "")), None)  # noqa: E731
+        text = str(g("texto", "text", "titulo", "title") or "Aviso").strip()[:60]
+        try:
+            secs = float(g("segundos", "seconds", "duracao") or 60)
+        except (TypeError, ValueError):
+            secs = 60
+        secs = max(5.0, min(secs, 3600.0))
+        blink = g("piscar", "blink")
+        blink = str(blink).lower() not in ("false", "0", "nao", "não", "off", "no") \
+            if blink is not None else True
+        now = datetime.now()
+        sub = g("subtitulo", "subtitle", "detalhe")
+        msg = g("mensagem", "message")
+        item = {"text": text, "sub": str(sub).strip()[:60] if sub else f"às {now:%H:%M}",
+                "msg": str(msg).strip()[:120] if msg else None,
+                "icon": mdi_code(g("icone", "icon") or "bell-ring") or MDI_FALLBACK["bell-ring"],
+                "color": notice_color(g("cor", "color")), "blink": blink,
+                "since": now, "start": time.time(), "until": time.time() + secs}
+        with self._lock:
+            self._items = [i for i in self._items if i["text"] != text] + [item]
+            self._items = self._items[-self.MAX:]
+        log(f"Aviso na tela: {text} ({secs:.0f} s, {origin})")
+        if self.wake is not None:
+            self.wake.set()
+        return item
+
+    def active(self):
+        """Avisos valendo agora, o mais novo primeiro, com `left` (fração de tempo que falta)."""
+        t = time.time()
+        with self._lock:
+            self._items = [i for i in self._items if i["until"] > t]
+            items = [dict(i) for i in self._items]
+        for i in items:
+            i["left"] = max(0.0, min(1.0, (i["until"] - t) / max(1.0, i["until"] - i["start"])))
+        return items[::-1]
+
+
+NOTICES = Notices()
+
+# emoji no começo do título (comum nos pushes do iPhone) → ícone; a fonte da tela não tem emoji
+EMOJI_ICONS = {"☕": "coffee", "🍟": "food", "🍳": "food", "🍞": "bread-slice", "🥪": "food",
+               "🧺": "washing-machine", "👕": "tshirt-crew", "🔔": "bell-ring", "⚠": "alert",
+               "🔥": "fire", "💧": "water", "🚪": "door-open", "📦": "package-variant",
+               "🫖": "kettle", "🔌": "power-plug", "💡": "lightbulb", "🌧": "weather-rainy",
+               "📶": "wifi", "🔋": "battery-alert", "🚗": "car", "🐶": "dog", "📅": "calendar"}
+
+
+def _strip_symbols(t):
+    """Tira emoji/símbolos que a fonte não desenha; devolve (texto, ícone do 1º emoji)."""
+    icon, out = None, []
+    for ch in str(t or ""):
+        if ord(ch) >= 0x2190 or ch == "‍":      # emoji, símbolos, variação e junção
+            icon = icon or EMOJI_ICONS.get(ch)
+            continue
+        out.append(ch)
+    return " ".join("".join(out).split()), icon
+
+
+def notify_to_notice(body):
+    """{message, title, data} (notify do HA) → aviso da faixa. Com título: título em cima e a
+    mensagem embaixo; só mensagem: ela vira o título."""
+    body = body if isinstance(body, dict) else {}
+    data = body.get("data")
+    if isinstance(data, str):              # o rest do HA manda o `data` da chamada como texto JSON
+        try:
+            data = json.loads(data)
+        except ValueError:
+            data = {}
+    data = data if isinstance(data, dict) else {}
+    title, ic1 = _strip_symbols(body.get("title"))
+    if title == "Home Assistant":          # título padrão do notify quando ninguém passa um
+        title = ""
+    msg, ic2 = _strip_symbols(body.get("message"))
+    n = {k: v for k, v in data.items() if k in ("icone", "icon", "cor", "color", "segundos",
+                                                "seconds", "subtitulo", "piscar", "blink")}
+    n["texto"] = title or msg or "Aviso"
+    if title and msg:
+        n["mensagem"] = msg
+    if not (n.get("icone") or n.get("icon")) and (ic1 or ic2):
+        n["icone"] = ic1 or ic2
+    return n
+RAINY = {"rainy", "pouring", "lightning-rainy", "snowy-rainy", "hail"}
+DEFAULTS["radar"] = dict(DEFAULT_RADAR)
+RADAR = radar.RadarSource()
+# como girar a imagem desenhada em pé para o painel físico (sempre 800x480)
+ORIENTATIONS = {
+    "landscape": None,
+    "landscape_flip": "ROTATE_180",
+    "portrait": "ROTATE_270",        # retrato: layout 480x800 girado 90° no sentido horário
+    "portrait_flip": "ROTATE_90",    # retrato invertido: girado 90° no anti-horário
+}
+DEFAULT_BRIGHTNESS = 70
+# Helpers que o add-on cria sozinho se não existirem (só para os ids padrão)
+HELPERS = {
+    "input_number.painel_quarto_brilho": (
+        "input_number/create",
+        {"name": "Painel do quarto brilho", "min": 0, "max": 100, "step": 1,
+         "mode": "slider", "icon": "mdi:brightness-6", "unit_of_measurement": "%"},
+        ("input_number", "set_value", {"value": DEFAULT_BRIGHTNESS})),
+    "input_boolean.painel_quarto_tela": (
+        "input_boolean/create",
+        {"name": "Painel do quarto tela", "icon": "mdi:monitor"},
+        ("input_boolean", "turn_on", {})),
+}
+EDITABLE = tuple(DEFAULTS)
+# o que cada página pode ter de diferente (o resto — orientação, intervalo, brilho/tela — é global)
+PAGE_KEYS = ("weather_entity", "forecast_entity", "power_entity", "energy_today_entity",
+             "tariff_entity", "devices", "rooms", "people", "calendars", "agenda_days",
+             "agenda_hide", "agenda_mode", "todo_lists", "layout", "clock_style", "sensors",
+             "radar", "daily_entity", "forecast_rooms", "people_only_home", "agenda_show")
+MAX_PAGES = 3
+DEFAULTS["extra_pages"] = []      # páginas 2 e 3 (a página 1 são as chaves do topo)
+
+
+def page_configs(o):
+    """Lista de configurações completas, uma por página."""
+    pages = [o]
+    for p in (o.get("extra_pages") or [])[:MAX_PAGES - 1]:
+        merged = copy.deepcopy(o)
+        merged.update({k: copy.deepcopy(v) for k, v in p.items() if k in PAGE_KEYS})
+        pages.append(merged)
+    return pages
+
+
+def page_blocks(o):
+    """Blocos que aparecem nesta página (na orientação atual)."""
+    return render.blocks_in(o.get("layout"), str(o.get("orientation", "")).startswith("portrait"))
+
+
+def log(msg):
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
+
+
+def _read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        log(f"Não consegui ler {path}: {e}")
+        return None
+
+
+def normalize(raw, base):
+    """Valida o que veio do editor (ou de arquivo) em cima de `base`."""
+    o = copy.deepcopy(base)
+    if not isinstance(raw, dict):
+        return o
+
+    def s(v):
+        return v.strip() if isinstance(v, str) else ""
+
+    for k in ("weather_entity", "forecast_entity", "power_entity",
+              "energy_today_entity", "tariff_entity", "brightness_entity", "screen_entity"):
+        if k in raw:
+            o[k] = s(raw[k])
+    if isinstance(raw.get("devices"), list):
+        o["devices"] = [{"name": s(d.get("name")), "power": s(d.get("power")),
+                         "energy": s(d.get("energy"))}
+                        for d in raw["devices"] if isinstance(d, dict)
+                        and s(d.get("name")) and s(d.get("power"))][:MAX_DEVICES]
+    if isinstance(raw.get("rooms"), list):
+        o["rooms"] = [{"name": s(r.get("name")), "temperature": s(r.get("temperature")),
+                       "humidity": s(r.get("humidity"))}
+                      for r in raw["rooms"] if isinstance(r, dict)
+                      and s(r.get("name")) and s(r.get("temperature"))][:3]
+    if isinstance(raw.get("people"), list):
+        # antes era lista de ids; agora {name, entity} (nome vazio = nome da entidade)
+        ppl, seen = [], set()
+        for x in raw["people"]:
+            if isinstance(x, str):
+                x = {"entity": x}
+            if not isinstance(x, dict):
+                continue
+            ent = s(x.get("entity"))
+            if "." in ent and ent not in seen:
+                seen.add(ent)
+                ppl.append({"name": s(x.get("name")), "entity": ent})
+        o["people"] = ppl[:MAX_PEOPLE]
+    for k in ("calendars", "agenda_hide", "todo_lists"):
+        if isinstance(raw.get(k), list):
+            o[k] = [s(x) for x in raw[k] if s(x)]
+    if raw.get("orientation") in ORIENTATIONS:
+        o["orientation"] = raw["orientation"]
+    if raw.get("agenda_mode") in ("calendar", "todo"):
+        o["agenda_mode"] = raw["agenda_mode"]
+    if "daily_entity" in raw:
+        o["daily_entity"] = s(raw["daily_entity"])
+    if "forecast_rooms" in raw:
+        o["forecast_rooms"] = bool(raw["forecast_rooms"])
+    if "people_only_home" in raw:
+        o["people_only_home"] = bool(raw["people_only_home"])
+    if isinstance(raw.get("net_alert"), dict):
+        na = dict(DEFAULT_NET_ALERT)
+        na.update({k: s(raw["net_alert"].get(k)) for k in ("entity", "text") if k in raw["net_alert"]})
+        na["text"] = na["text"] or DEFAULT_NET_ALERT["text"]
+        o["net_alert"] = na
+    if isinstance(raw.get("info_items"), list):
+        o["info_items"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
+                           for x in raw["info_items"]
+                           if isinstance(x, dict) and "." in s(x.get("entity"))][:MAX_INFO]
+    if isinstance(raw.get("agenda_show"), dict):
+        r = raw["agenda_show"]
+        ag = dict(DEFAULT_AGENDA_SHOW)
+        if r.get("mode") in ("always", "entity"):
+            ag["mode"] = r["mode"]
+        ag["entity"] = s(r.get("entity"))
+        try:
+            ag["hold_min"] = max(0, min(240, int(r.get("hold_min", ag["hold_min"]))))
+        except (TypeError, ValueError):
+            pass
+        o["agenda_show"] = ag
+    if raw.get("clock_style") in render.CLOCK_STYLES:
+        o["clock_style"] = raw["clock_style"]
+    if isinstance(raw.get("layout"), list):
+        rows = []
+        for r in raw["layout"]:
+            if isinstance(r, list):
+                r = [b for b in r if b in render.BLOCK_TYPES][:3]
+                if r:
+                    rows.append(r)
+        o["layout"] = rows[:render.MAX_ROWS]
+    if isinstance(raw.get("sensors"), list):
+        o["sensors"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
+                        for x in raw["sensors"] if isinstance(x, dict)
+                        and "." in s(x.get("entity"))][:MAX_SENSORS]
+    if isinstance(raw.get("radar"), dict):
+        o["radar"] = _norm_radar(raw["radar"], o.get("radar") or DEFAULT_RADAR)
+    for k, lo, hi in (("agenda_days", 1, 31), ("interval", 2, 600)):
+        if k in raw:
+            try:
+                o[k] = max(lo, min(hi, int(raw[k])))
+            except (TypeError, ValueError):
+                pass
+    if isinstance(raw.get("extra_pages"), list):
+        base_page = {k: o[k] for k in PAGE_KEYS}
+        pages = []
+        for p in raw["extra_pages"][:MAX_PAGES - 1]:
+            if isinstance(p, dict):
+                np_ = normalize({k: v for k, v in p.items() if k in PAGE_KEYS}, base_page)
+                pages.append({k: np_[k] for k in PAGE_KEYS})
+        o["extra_pages"] = pages
+    return o
+
+
+def _norm_radar(x, base):
+    r = dict(DEFAULT_RADAR)
+    r.update(base or {})
+    for k, lo, hi in (("lat", -85, 85), ("lon", -180, 180)):
+        if k in x:
+            v = x[k]
+            if v in ("", None):
+                r[k] = ""                       # vazio = local da casa no HA
+                continue
+            try:
+                f = float(str(v).replace(",", "."))
+                if lo <= f <= hi:
+                    r[k] = f
+            except ValueError:
+                pass
+    for k, lo, hi in (("zoom", 4, 10), ("frame_ms", 150, 3000), ("past_minutes", 10, 120)):
+        if k in x:
+            try:
+                r[k] = max(lo, min(hi, int(x[k])))
+            except (TypeError, ValueError):
+                pass
+    for k in ("animate", "labels"):
+        if k in x:
+            r[k] = bool(x[k])
+    for k, lo, hi in (("radius_km", 5, 150), ("hours", 1, 24), ("hold_min", 0, 240)):
+        if k in x:
+            try:
+                r[k] = max(lo, min(hi, int(x[k])))
+            except (TypeError, ValueError):
+                pass
+    if "min_mm" in x:
+        try:
+            r["min_mm"] = max(0.1, min(50.0, float(str(x["min_mm"]).replace(",", "."))))
+        except ValueError:
+            pass
+    if x.get("show") in RADAR_SHOW:
+        r["show"] = x["show"]
+    for k in ("show_entity", "rain_entity"):
+        if k in x:
+            r[k] = x[k].strip() if isinstance(x[k], str) else ""
+    return r
+
+
+class Settings:
+    """Conteúdo dos blocos: padrões ← layout.json (salvo pelo editor)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.changed = threading.Event()   # configuração nova (força recarregar agenda etc.)
+        self.wake = threading.Event()      # acorda o Dashboard (config nova ou sensor mudou)
+        self._o = normalize(_read_json(LAYOUT_FILE) or {}, DEFAULTS)
+        addon = _read_json(OPTIONS_FILE) or {}
+        self.keepalive = int(addon.get("keepalive", 5))
+
+    def get(self):
+        with self._lock:
+            return copy.deepcopy(self._o)
+
+    def update(self, raw):
+        with self._lock:
+            self._o = normalize(raw, self._o)
+            tmp = LAYOUT_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(self._o, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, LAYOUT_FILE)
+            saved = copy.deepcopy(self._o)
+        self.changed.set()
+        self.wake.set()
+        return saved
+
+
+def to_jpeg(img, quality=88):
+    buf = BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=quality)  # baseline 4:2:0
+    return buf.getvalue()
+
+
+class Store:
+    """Última imagem + brilho desejado (0–100), compartilhados com a thread USB."""
+
+    def __init__(self, jpeg, brightness=DEFAULT_BRIGHTNESS):
+        self._lock = threading.Lock()
+        self._jpeg, self._version, self._brightness = jpeg, 0, brightness
+        self._preview = jpeg
+
+    def set(self, jpeg, brightness=None, preview=None):
+        with self._lock:
+            self._jpeg = jpeg
+            self._preview = preview or jpeg
+            if brightness is not None:
+                self._brightness = brightness
+            self._version += 1
+
+    def set_frame(self, jpeg):
+        """Quadro da animação: troca só a imagem do painel (prévia e brilho ficam)."""
+        with self._lock:
+            self._jpeg = jpeg
+            self._version += 1
+
+    def get(self):
+        with self._lock:
+            return self._version, self._jpeg, self._brightness
+
+    def preview(self):
+        """Imagem em pé (sem a rotação do painel), para o editor."""
+        with self._lock:
+            return self._preview
+
+
+def panel_jpeg(upright, orientation):
+    """Gira a imagem em pé para o painel físico (800x480) e codifica."""
+    from PIL import Image
+    rot = ORIENTATIONS.get(orientation)
+    return to_jpeg(upright.transpose(getattr(Image.Transpose, rot)) if rot else upright)
+
+
+def draw_screen(data, orientation, keep=None):
+    """Desenha em pé e devolve (jpeg para o painel 800x480, jpeg em pé para a prévia).
+    Se `keep` for um dict, guarda nele a imagem em pé (PIL) para a animação do radar."""
+    upright = render.render(data, portrait=orientation.startswith("portrait"))
+    if keep is not None:
+        keep["upright"] = upright
+    up_jpeg = to_jpeg(upright)
+    return (panel_jpeg(upright, orientation) if ORIENTATIONS.get(orientation) else up_jpeg), up_jpeg
+
+
+def black_jpeg():
+    from PIL import Image
+    return to_jpeg(Image.new("RGB", (render.W, render.H), (0, 0, 0)), 60)
+
+
+# --------------------------------------------------------------------------
+# API do Home Assistant
+# --------------------------------------------------------------------------
+class HA:
+    def __init__(self):
+        self.token = os.environ.get("SUPERVISOR_TOKEN", "")
+        if not self.token:
+            log("AVISO: SUPERVISOR_TOKEN ausente (homeassistant_api: true no config.yaml?)")
+
+    def _req(self, path, body=None, timeout=15):
+        req = urllib.request.Request(
+            API + path,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {self.token}",
+                     "Content-Type": "application/json"},
+            method="GET" if body is None else "POST")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+
+    def state(self, entity_id):
+        if not entity_id:
+            return None
+        try:
+            return self._req(f"/states/{entity_id}")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+
+    def states(self):
+        return self._req("/states")
+
+    def call_service(self, domain, service, data):
+        return self._req(f"/services/{domain}/{service}", data)
+
+    def calendar_events(self, entity_id, start, end):
+        q = urllib.parse.urlencode({"start": start.isoformat(), "end": end.isoformat()})
+        return self._req(f"/calendars/{entity_id}?{q}")
+
+    def todo_items(self, entity_id):
+        res = self._req("/services/todo/get_items?return_response",
+                        {"entity_id": entity_id, "status": "needs_action"})
+        resp = res.get("service_response", res)
+        return (resp.get(entity_id) or {}).get("items") or []
+
+    def daily_forecast(self, entity_id, kind="daily"):
+        res = self._req("/services/weather/get_forecasts?return_response",
+                        {"entity_id": entity_id, "type": kind})
+        resp = res.get("service_response", res)
+        return (resp.get(entity_id) or {}).get("forecast") or []
+
+    def hourly_forecast(self, entity_id):
+        return self.daily_forecast(entity_id, "hourly")
+
+
+class StateCache:
+    """Estados empurrados pelo websocket; o que faltar (ou estiver velho) vai pela API REST.
+    Expõe a mesma interface do HA para o Collector."""
+    MAX_AGE = 600
+
+    def __init__(self, ha):
+        self.ha = ha
+        self._lock = threading.Lock()
+        self._d = {}
+
+    def put(self, state):
+        with self._lock:
+            self._d[state["entity_id"]] = (time.monotonic(), state)
+
+    def clear(self):
+        with self._lock:
+            self._d.clear()
+
+    def state(self, entity_id):
+        if not entity_id:
+            return None
+        with self._lock:
+            hit = self._d.get(entity_id)
+        if hit and time.monotonic() - hit[0] < self.MAX_AGE:
+            return hit[1]
+        s = self.ha.state(entity_id)
+        if s:
+            self.put(s)
+        return s
+
+    def states(self):
+        return self.ha.states()
+
+    def calendar_events(self, *a):
+        return self.ha.calendar_events(*a)
+
+    def daily_forecast(self, *a):
+        return self.ha.daily_forecast(*a)
+
+    def hourly_forecast(self, *a):
+        return self.ha.hourly_forecast(*a)
+
+    def todo_items(self, *a):
+        return self.ha.todo_items(*a)
+
+
+def watched_entities(o, people_ids, todo_ids=()):
+    """Entidades que, ao mudar, devem redesenhar a tela — só as dos blocos visíveis."""
+    blocks = page_blocks(o)
+    ids = {o.get("brightness_entity"), o.get("screen_entity"),
+           (o.get("net_alert") or {}).get("entity")}
+    ag = o.get("agenda_show") or {}
+    if "agenda" in blocks and ag.get("mode") == "entity":
+        ids.add(ag.get("entity"))
+    if "weather" in blocks or "forecast" in blocks:
+        ids.add(o.get("weather_entity"))
+    if "energy" in blocks:
+        ids |= {o.get(k) for k in ("power_entity", "energy_today_entity", "tariff_entity")}
+        for d in o["devices"]:
+            ids |= {d.get("power"), d.get("energy")}
+    if "rooms" in blocks or ("forecast" in blocks and o.get("forecast_rooms")):
+        for r in o["rooms"]:
+            ids |= {r.get("temperature"), r.get("humidity")}
+    if "people" in blocks:
+        ids |= set(people_ids)
+    if "agenda" in blocks and o.get("agenda_mode") == "todo":
+        ids |= set(todo_ids)      # o estado de uma todo.* = nº de itens pendentes
+    if "sensors" in blocks:
+        ids |= {x.get("entity") for x in o.get("sensors") or []}
+    if "notices" in blocks:
+        ids |= {x.get("entity") for x in o.get("info_items") or []}
+    if "radar" in blocks:                 # regra de mostrar/esconder o bloco Chuva
+        rd = o.get("radar") or {}
+        if rd.get("show") == "auto":
+            ids |= {o.get("weather_entity"), rd.get("rain_entity")}
+        elif rd.get("show") == "entity":
+            ids.add(rd.get("show_entity"))
+    return sorted(i for i in ids if i)
+
+
+class Watcher(threading.Thread):
+    """Assina (subscribe_trigger) só as entidades da tela e acorda o Dashboard
+    quando alguma muda."""
+
+    def __init__(self, settings, cache, dashboard):
+        super().__init__(daemon=True, name="watcher")
+        self.settings, self.cache, self.dashboard = settings, cache, dashboard
+        self.token = os.environ.get("SUPERVISOR_TOKEN", "")
+
+    def _ids(self):
+        return self.dashboard.watched_ids()
+
+    def _ensure_helpers(self, ws):
+        """Cria input_number/input_boolean do Painel do quarto se ainda não existirem."""
+        o = self.settings.get()
+        msg_id = 100
+        for key in ("brightness_entity", "screen_entity"):
+            eid = o.get(key)
+            if eid not in HELPERS or self.cache.ha.state(eid) is not None:
+                continue
+            cmd, fields, (dom, svc, data) = HELPERS[eid]
+            msg_id += 1
+            ws.send(json.dumps({"id": msg_id, "type": cmd, **fields}))
+            while True:
+                r = json.loads(ws.recv())
+                if r.get("id") == msg_id:
+                    break
+            if not r.get("success"):
+                log(f"Não consegui criar {eid}: {r.get('error')}")
+                continue
+            log(f"Criei {eid}")
+            time.sleep(1)
+            try:
+                self.cache.ha.call_service(dom, svc, {"entity_id": eid, **data})
+            except Exception as e:  # noqa: BLE001
+                log(f"Valor inicial de {eid}: {e!r}")
+
+    def run(self):
+        time.sleep(5)   # deixa o Collector descobrir as pessoas primeiro
+        while True:
+            ws = None
+            try:
+                ids = self._ids()
+                if not ids:
+                    time.sleep(30)
+                    continue
+                ws = websocket.create_connection(WS_URL, timeout=20)
+                json.loads(ws.recv())                                  # auth_required
+                ws.send(json.dumps({"type": "auth", "access_token": self.token}))
+                r = json.loads(ws.recv())
+                if r.get("type") != "auth_ok":
+                    raise RuntimeError(f"auth: {r.get('type')}")
+                self._ensure_helpers(ws)
+                ids = self._ids()
+                # ids de mensagem precisam crescer; os helpers usam 101+
+                ws.send(json.dumps({"id": 1000, "type": "subscribe_trigger",
+                                    "trigger": {"platform": "state", "entity_id": ids}}))
+                r = json.loads(ws.recv())
+                while r.get("id") != 1000:
+                    r = json.loads(ws.recv())
+                if not r.get("success"):
+                    raise RuntimeError(f"subscribe_trigger: {r.get('error')}")
+                # avisos temporários: qualquer automação dispara o evento `painel_quarto_aviso`
+                ws.send(json.dumps({"id": 1001, "type": "subscribe_trigger",
+                                    "trigger": {"platform": "event", "event_type": NOTICE_EVENT}}))
+                # o que mudou antes da assinatura pode estar velho no cache
+                self.cache.clear()
+                self.settings.wake.set()
+                log(f"Tempo real: acompanhando {len(ids)} entidades + evento {NOTICE_EVENT}")
+                ws.settimeout(10)
+                checked = time.monotonic()
+                while True:
+                    # entidades novas na tela (ex.: config salva): reassina. Confere a cada 10 s
+                    # mesmo com eventos chegando sem parar (antes só conferia em 30 s de silêncio,
+                    # o que nunca acontece com os sensores de energia mudando a cada poucos s)
+                    if time.monotonic() - checked > 10:
+                        checked = time.monotonic()
+                        if self._ids() != ids:
+                            log("Entidades da tela mudaram; reassinando")
+                            break
+                    try:
+                        msg = json.loads(ws.recv())
+                    except websocket.WebSocketTimeoutException:
+                        continue
+                    if msg.get("type") == "result" and msg.get("id") == 1001 \
+                            and not msg.get("success"):
+                        log(f"Não consegui assinar {NOTICE_EVENT}: {msg.get('error')}")
+                    if msg.get("type") == "event":
+                        trig = ((msg.get("event") or {}).get("variables") or {}).get("trigger") or {}
+                        if msg.get("id") == 1001:
+                            NOTICES.add((trig.get("event") or {}).get("data") or {})
+                            continue
+                        st = trig.get("to_state")
+                        if st:
+                            self.cache.put(st)
+                            self.settings.wake.set()
+            except Exception as e:  # noqa: BLE001
+                log(f"Tempo real indisponível ({e!r}); usando leitura periódica, nova tentativa em 15 s")
+                self.cache.clear()
+                time.sleep(15)
+            finally:
+                if ws is not None:
+                    try:
+                        ws.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+
+def num_br(v, dec=1):
+    return f"{v:.{dec}f}".replace(".", ",")
+
+
+def fnum(state):
+    if not state:
+        return None
+    try:
+        return float(state["state"])
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+class Collector:
+    """Junta os dados da tela. Agenda/pessoas e previsão ficam em cache."""
+    SLOW_EVERY = 300
+    FORECAST_EVERY = 1800
+
+    def __init__(self, ha):
+        self.ha = ha
+        self.events, self.people_ids, self.forecast = [], [], None
+        self.todo_ids, self.todos, self.todo_sig = [], [], None
+        self.slow_at = self.forecast_at = 0.0
+
+    def refresh(self, o, force=False):
+        t = time.monotonic()
+        if force or not self.slow_at or t - self.slow_at > self.SLOW_EVERY:
+            self._refresh_slow(o)
+            self.slow_at = t
+        if "forecast" in page_blocks(o) and (force or not getattr(self, "daily_at", 0)
+                                              or t - self.daily_at > self.FORECAST_EVERY):
+            try:
+                self._refresh_daily(o)
+            except Exception as e:  # noqa: BLE001
+                log(f"Previsão por dia indisponível: {e!r}")
+                self.daily = []
+            self.daily_at = t
+        if "weather" not in page_blocks(o):
+            self.forecast = None
+        elif force or not self.forecast_at or t - self.forecast_at > self.FORECAST_EVERY:
+            try:
+                self._refresh_forecast(o)
+            except Exception as e:  # noqa: BLE001
+                log(f"Previsão indisponível: {e}")
+                self.forecast = None
+            self.forecast_at = t
+
+    def _refresh_slow(self, o):
+        now = datetime.now().astimezone()
+        blocks = page_blocks(o)
+        todo_mode = o.get("agenda_mode") == "todo"
+        agenda = "agenda" in blocks
+        need_states = ((not o["people"] and "people" in blocks)
+                       or (agenda and not todo_mode and not o["calendars"])
+                       or (agenda and todo_mode and not o.get("todo_lists")))
+        states = self.ha.states() if need_states else []
+        if "people" not in blocks:
+            self.people_ids = []
+        elif o["people"]:
+            self.people_ids = [p["entity"] for p in o["people"]]
+        else:
+            self.people_ids = sorted(s["entity_id"] for s in states
+                                     if s["entity_id"].startswith("person.")
+                                     and s["state"] not in ("unknown", "unavailable"))
+        if not agenda:
+            self.todo_ids, self.todos, self.todo_sig, self.events = [], [], None, []
+            return
+        if todo_mode:
+            self.todo_ids = list(o.get("todo_lists") or sorted(
+                s["entity_id"] for s in states
+                if s["entity_id"].startswith("todo.") and s["state"] not in ("0", "unavailable")))
+            self._refresh_todos(o)
+            self.events = []
+            return
+        self.todo_ids = []
+        cals = o["calendars"] or sorted(s["entity_id"] for s in states
+                                        if s["entity_id"].startswith("calendar."))
+        hide = [h.lower() for h in o.get("agenda_hide", [])]
+        end = now + timedelta(days=o["agenda_days"])
+        events, seen = [], set()
+        naive_now = now.replace(tzinfo=None)
+        for cal in cals:
+            try:
+                raw = self.ha.calendar_events(cal, now, end)
+            except Exception as e:  # noqa: BLE001
+                log(f"Agenda {cal}: {e}")
+                continue
+            for ev in raw:
+                p = self._parse_event(ev)
+                if not p or (p.get("end") and p["end"] <= naive_now):
+                    continue
+                if any(h in p["summary"].lower() for h in hide):
+                    continue
+                key = (p["summary"].strip().lower(), p["start"])
+                if key not in seen:
+                    seen.add(key)
+                    events.append(p)
+        events.sort(key=lambda e: (e["start"], not e.get("all_day")))
+        self.events = events
+
+    def _refresh_todos(self, o):
+        hide = [h.lower() for h in o.get("agenda_hide", [])]
+        items = []
+        sig = []
+        for tid in self.todo_ids:
+            st = self.ha.state(tid)
+            sig.append((tid, st.get("state") if st else None))
+            name = (st or {}).get("attributes", {}).get("friendly_name", tid)
+            try:
+                raw = self.ha.todo_items(tid)
+            except Exception as e:  # noqa: BLE001
+                log(f"Tarefas {tid}: {e}")
+                continue
+            for it in raw:
+                summary = (it.get("summary") or "").strip()
+                if not summary or any(h in summary.lower() for h in hide):
+                    continue
+                due = it.get("due")
+                due_dt, has_time = None, False
+                if due:
+                    try:
+                        if "T" in due:
+                            due_dt = datetime.fromisoformat(due).astimezone().replace(tzinfo=None)
+                            has_time = True
+                        else:
+                            due_dt = datetime.fromisoformat(due)
+                    except ValueError:
+                        pass
+                items.append({"summary": summary, "due": due_dt, "has_time": has_time,
+                              "list": name})
+        # com prazo primeiro (mais próximo antes), depois sem prazo na ordem da lista
+        items.sort(key=lambda x: (x["due"] is None, x["due"] or datetime.max))
+        self.todos = items
+        self.todo_sig = tuple(sig)
+
+    def _todos_changed(self):
+        sig = []
+        for tid in self.todo_ids:
+            st = self.ha.state(tid)
+            sig.append((tid, st.get("state") if st else None))
+        return tuple(sig) != self.todo_sig
+
+    @staticmethod
+    def _parse_event(ev):
+        def conv(v):
+            if not v:
+                return None, False
+            if "dateTime" in v:
+                return datetime.fromisoformat(v["dateTime"]).astimezone().replace(tzinfo=None), False
+            return datetime.fromisoformat(v["date"]), True
+        start, all_day = conv(ev.get("start"))
+        end, _ = conv(ev.get("end"))
+        if not start:
+            return None
+        return {"summary": ev.get("summary") or "(sem título)", "start": start,
+                "end": end, "all_day": all_day}
+
+    def _refresh_daily(self, o):
+        """Previsão por dia do bloco Previsão (data do texto, como em _refresh_forecast)."""
+        ent = o.get("daily_entity") or o.get("forecast_entity") or o["weather_entity"]
+        today = datetime.now().date()
+        days = []
+        for d in self.ha.daily_forecast(ent):
+            try:
+                date = datetime.fromisoformat(d["datetime"]).date()
+            except (KeyError, ValueError):
+                continue
+            if date >= today:
+                days.append({"date": date, "condition": d.get("condition"),
+                             "high": d.get("temperature"), "low": d.get("templow"),
+                             "mm": d.get("precipitation"), "prob": d.get("precipitation_probability")})
+        self.daily = days
+
+    def _refresh_forecast(self, o):
+        ent = o.get("forecast_entity") or o["weather_entity"]
+        today = datetime.now().date()
+        for day in self.ha.daily_forecast(ent):
+            # "2026-11-28T00:00:00+00:00": a data é a do texto (converter p/ o fuso
+            # local jogaria para o dia anterior)
+            if datetime.fromisoformat(day["datetime"]).date() >= today:
+                self.forecast = (day.get("temperature"), day.get("templow"))
+                return
+        self.forecast = None
+
+    def collect(self, o):
+        ha = self.ha
+        blocks = page_blocks(o)
+        data = {"now": datetime.now(), "layout": o.get("layout") or [],
+                "clock_style": o.get("clock_style", "big"),
+                "energy": {"devices": []}, "rooms": [], "people": [], "sensors": []}
+
+        w = ha.state(o["weather_entity"]) if ("weather" in blocks or "forecast" in blocks) else None
+        if w:
+            a = w.get("attributes", {})
+            data["weather"] = {"condition": w["state"], "temperature": a.get("temperature"),
+                               "apparent": a.get("apparent_temperature"),
+                               "humidity": a.get("humidity")}
+            if self.forecast:
+                data["weather"]["high"], data["weather"]["low"] = self.forecast
+
+        if "energy" in blocks:
+            self._collect_energy(o, data)
+        if "rooms" in blocks or ("forecast" in blocks and o.get("forecast_rooms")):
+            data["rooms"] = [{"name": r["name"], "temperature": fnum(ha.state(r["temperature"])),
+                              "humidity": fnum(ha.state(r["humidity"])) if r.get("humidity") else None}
+                             for r in o["rooms"]]
+        if "forecast" in blocks:
+            data["forecast"] = {"current": data.get("weather"), "days": getattr(self, "daily", []),
+                                "rooms": data["rooms"] if o.get("forecast_rooms") else []}
+        people = []
+        nick = {p["entity"]: p.get("name", "") for p in o["people"]}
+        for pid in self.people_ids:
+            s = ha.state(pid)
+            if s and s["state"] not in ("unknown", "unavailable"):
+                full = s["attributes"].get("friendly_name") or pid
+                # apelido do editor; senão o 1º nome da pessoa (rastreador: nome inteiro, ex. "iPhone Vó")
+                name = nick.get(pid) or (full.split()[0] if pid.startswith("person.") else full)
+                people.append({"name": name, "state": s["state"]})
+        data["people"] = people
+        data["people_only_home"] = bool(o.get("people_only_home"))
+        data["interval"] = o.get("interval", 5)        # ritmo do revezamento de nomes
+        def entity_items(lst):
+            out = []
+            for x in lst or []:
+                try:
+                    st = ha.state(x["entity"])
+                except urllib.error.HTTPError:          # id malformado etc.: mostra "–"
+                    st = None
+                a = (st or {}).get("attributes", {})
+                out.append({
+                    "name": x.get("name") or a.get("friendly_name") or x["entity"],
+                    "state": st.get("state") if st else None,
+                    "unit": a.get("unit_of_measurement") or "",
+                    "domain": x["entity"].split(".", 1)[0],
+                    "device_class": a.get("device_class"), "icon": a.get("icon"),
+                    "entity": x["entity"]})
+            return out
+        if "sensors" in blocks:
+            data["sensors"] = entity_items(o.get("sensors"))
+        if "notices" in blocks:
+            data["info"] = entity_items(o.get("info_items"))
+            for it in data["info"]:
+                it["icon_code"] = mdi_code(INFO_ICONS.get(it["entity"])) or mdi_code(
+                    it.get("icon")) or mdi_code(INFO_ICONS.get(it.get("device_class"))
+                                                or INFO_ICONS.get(it["domain"]))
+        if "radar" in blocks:
+            cfg = self._radar_cfg(o)
+            data["radar"] = {"cfg": cfg, "idx": None, "error": RADAR.error or (
+                None if cfg else "sem local: preencha latitude/longitude"),
+                "get": (lambda w, h, c=cfg: RADAR.frames(w, h, c)) if cfg else None}
+            show, why = self._radar_visible(o, cfg or {})
+            data["radar_state"] = ("visível: " if show else "escondido: ") + why
+            if show != getattr(self, "_radar_shown", None):
+                if getattr(self, "_radar_shown", None) is not None or not show:
+                    log(f"Bloco Chuva {data['radar_state']}")
+                self._radar_shown = show
+            if not show:                      # some da tela; as outras linhas crescem
+                data["layout"] = render.without_block(
+                    o.get("layout"), str(o.get("orientation", "")).startswith("portrait"), "radar")
+                data.pop("radar")
+        self._net_alert(o, data)
+        if "agenda" in blocks:
+            show, why = self._agenda_visible(o)
+            data["agenda_state"] = ("visível: " if show else "escondido: ") + why
+            if show != getattr(self, "_agenda_shown", None):
+                if getattr(self, "_agenda_shown", None) is not None or not show:
+                    log(f"Bloco Tarefas/Agenda {data['agenda_state']}")
+                self._agenda_shown = show
+            if not show:                      # some da tela; a Previsão cresce
+                data["layout"] = render.without_block(
+                    data["layout"], str(o.get("orientation", "")).startswith("portrait"), "agenda")
+        data["events"] = self.events
+        data["agenda_mode"] = o.get("agenda_mode", "calendar")
+        if data["agenda_mode"] == "todo" and "agenda" in blocks:
+            if self._todos_changed():          # alguém marcou/adicionou item
+                self._refresh_todos(o)
+            data["todos"] = self.todos
+        return data
+
+    FC_HOURLY_EVERY = 900          # previsão por hora: relê a cada 15 min
+
+    def _forecast_mm(self, o, hours):
+        """Chuva prevista (mm) da hora atual até `hours` horas à frente; None se não houver."""
+        t = time.monotonic()
+        if not getattr(self, "_fc_hourly_at", 0) or t - self._fc_hourly_at > self.FC_HOURLY_EVERY:
+            self._fc_hourly_at = t
+            try:
+                self._fc_hourly = self.ha.hourly_forecast(o.get("forecast_entity")
+                                                          or o["weather_entity"])
+            except Exception as e:  # noqa: BLE001
+                log(f"Previsão por hora indisponível: {e!r}")
+                self._fc_hourly = None
+        fc = getattr(self, "_fc_hourly", None)
+        if not fc:
+            return None
+        now = datetime.now().astimezone()
+        total, seen = 0.0, False
+        for f in fc:
+            try:
+                dt = datetime.fromisoformat(f["datetime"])
+            except (KeyError, ValueError):
+                continue
+            if now - timedelta(hours=1) < dt < now + timedelta(hours=hours):
+                if f.get("precipitation") is not None:
+                    total += float(f["precipitation"])
+                    seen = True
+        return total if seen else None
+
+    def _net_alert(self, o, data):
+        """Faixa piscando quando a entidade de rede indica queda (nada configurado = nunca)."""
+        na = o.get("net_alert") or {}
+        st = self.ha.state(na.get("entity")) if na.get("entity") else None
+        bad = net_problem(st)
+        if bad:
+            data["net_alert"] = {"text": na.get("text") or "SEM INTERNET", "since": _changed_at(st)}
+        if bad != getattr(self, "_net_bad", False):
+            log(f"Aviso de rede {'LIGADO' if bad else 'desligado'} ({na.get('entity')} = "
+                f"{(st or {}).get('state')})")
+            self._net_bad = bad
+
+    def _agenda_visible(self, o):
+        """(mostrar?, motivo) para o bloco Tarefas/Agenda."""
+        ag = o.get("agenda_show") or {}
+        if ag.get("mode") != "entity" or not ag.get("entity"):
+            return True, "sempre"
+        ent = ag["entity"]
+        st = self.ha.state(ent)
+        if not st or str(st.get("state", "")).lower() in ("unknown", "unavailable"):
+            return True, f"{ent} sem leitura (mostrando)"
+        if str(st.get("state", "")).lower() in PRESENT:
+            return True, f"{ent} = {st['state']}"
+        hold = int(ag.get("hold_min") or 0)
+        at = _changed_at(st)
+        if at and hold and (datetime.now() - at).total_seconds() < hold * 60:
+            left = hold - int((datetime.now() - at).total_seconds() // 60)
+            return True, f"{ent} = {st['state']}, segurando mais ~{left} min"
+        return False, f"{ent} = {st['state']}"
+
+    def _radar_visible(self, o, cfg):
+        """(mostrar?, motivo) para o bloco Chuva segundo a regra escolhida."""
+        mode = cfg.get("show", "auto")
+        if mode == "always":
+            return True, "sempre"
+        if mode == "entity":
+            ent = cfg.get("show_entity")
+            st = self.ha.state(ent) if ent else None
+            on = bool(st) and st.get("state") in ("on", "true", "home", "open")
+            return on, f"{ent or 'entidade não escolhida'} {'ligada' if on else 'desligada'}"
+        why = []
+        w = self.ha.state(o.get("weather_entity"))
+        if w and w.get("state") in RAINY:
+            why.append("chovendo agora (clima)")
+        v = fnum(self.ha.state(cfg.get("rain_entity"))) if cfg.get("rain_entity") else None
+        if v and v > 0:
+            why.append(f"chuva agora {num_br(v)} mm/h")
+        if cfg.get("lat") not in ("", None):
+            near = RADAR.rain_near(float(cfg["lat"]), float(cfg["lon"]), cfg.get("radius_km", 25))
+            if near and near[0]:
+                why.append(f"radar: chuva a até {cfg.get('radius_km', 25)} km")
+        mm = self._forecast_mm(o, cfg.get("hours", 3))
+        if mm is not None and mm >= cfg.get("min_mm", 0.5):
+            why.append(f"previstos {num_br(mm)} mm em {cfg.get('hours', 3)} h")
+        t = time.monotonic()
+        if why:
+            self._rain_seen = t
+            return True, ", ".join(why)
+        hold = cfg.get("hold_min", 30) * 60
+        seen = getattr(self, "_rain_seen", None)
+        if seen is not None and t - seen < hold:
+            return True, f"sem chuva agora; some em {int((hold - (t - seen)) // 60) + 1} min"
+        return False, "sem chuva agora, perto nem prevista"
+
+    def _radar_cfg(self, o):
+        """Config do radar com lat/lon resolvidos (vazio = local da casa, zone.home)."""
+        cfg = dict(DEFAULT_RADAR)
+        cfg.update(o.get("radar") or {})
+        if cfg.get("lat") in ("", None) or cfg.get("lon") in ("", None):
+            if not getattr(self, "_home", None):
+                z = self.ha.state("zone.home") or {}
+                a = z.get("attributes", {})
+                if a.get("latitude") is not None:
+                    self._home = (a["latitude"], a["longitude"])
+            if not getattr(self, "_home", None):
+                return None
+            cfg["lat"], cfg["lon"] = self._home
+        return cfg
+
+    def _collect_energy(self, o, data):
+        ha = self.ha
+        e = ha.state(o["energy_today_entity"])
+        kwh = fnum(e)
+        if kwh is not None and e.get("attributes", {}).get("unit_of_measurement") == "Wh":
+            kwh /= 1000
+        tariff = fnum(ha.state(o["tariff_entity"])) if o.get("tariff_entity") else None
+        devices = [{"name": d["name"], "power": fnum(ha.state(d["power"])),
+                    "kwh": fnum(ha.state(d["energy"])) if d.get("energy") else None}
+                   for d in o["devices"]]
+        data["energy"] = {"power": fnum(ha.state(o["power_entity"])), "kwh": kwh,
+                          "devices": devices,
+                          "cost": kwh * tariff if kwh is not None and tariff else None}
+
+
+class Dashboard(threading.Thread):
+    def __init__(self, store, settings, ha):
+        super().__init__(daemon=True, name="dashboard")
+        self.store, self.settings, self.ha = store, settings, ha
+        self.collectors = {}          # um Collector (com seus caches) por página
+        self.page = 0
+        self.anim = None              # {"upright", "data", "box", "n", "orientation", "frame_ms"}
+        self.anim_idx = None          # quadro do radar que está na tela agora
+
+    def coll(self, i):
+        if i not in self.collectors:
+            self.collectors[i] = Collector(self.ha)
+        return self.collectors[i]
+
+    @property
+    def collector(self):
+        return self.coll(0)
+
+    def watched_ids(self):
+        """Entidades de TODAS as páginas (para o tempo real valer em qualquer página)."""
+        ids = set()
+        for i, p in enumerate(page_configs(self.settings.get())):
+            c = self.collectors.get(i)
+            ids |= set(watched_entities(p, c.people_ids if c else [], c.todo_ids if c else []))
+        return sorted(ids)
+
+    _black = None
+
+    def _prepare_anim(self, p, data, upright, orientation):
+        """Liga a animação se a página tem radar com vários quadros e animação ligada."""
+        rd = data.get("radar") or {}
+        cfg = rd.get("cfg") or {}
+        box = data.get("_radar_box")
+        n = 0
+        if box and cfg.get("animate") and rd.get("get"):
+            x0, y0, x1, y1 = box
+            try:
+                n = len(rd["get"](x1 - x0 + 1, y1 - y0 + 1))   # do cache: instantâneo
+            except Exception:  # noqa: BLE001
+                n = 0
+        if n > 1 and upright is not None:
+            self.anim = {"upright": upright, "data": data, "box": box, "n": n,
+                         "orientation": orientation, "frame_ms": cfg.get("frame_ms", 500)}
+        else:
+            self.anim, self.anim_idx = None, None
+
+    def _display_state(self, o):
+        """(brilho 0–100, tela ligada?) a partir dos helpers do HA.
+        Se o HA não responder ou os helpers estiverem indisponíveis, mantém o último estado
+        conhecido. Brilho None = ainda não sabemos, então o aparelho fica com o brilho dele.
+        Com o firmware Patch B, o brilho 0 desliga a tela de verdade, e cair num padrão
+        religaria uma tela desligada só porque o HA reiniciou."""
+        if self._black is None:
+            Dashboard._black = black_jpeg()
+        bri, on = getattr(self, "_last_display", None) or (None, True)
+        try:
+            v = fnum(self.collector.ha.state(o.get("brightness_entity")))
+            if v is not None:
+                bri = max(0, min(100, int(round(v))))
+            s = self.collector.ha.state(o.get("screen_entity"))
+            if s and s.get("state") in ("on", "off"):
+                on = s.get("state") == "on"
+        except Exception as e:  # noqa: BLE001
+            log(f"Lendo brilho/tela: {e!r}")
+        return bri, on
+
+    @staticmethod
+    def _next_boundary(interval, n_pages):
+        """Segundos até a próxima virada de minuto ou de página (o que vier antes)."""
+        t = time.time()
+        nxt = 60 - (t % 60) + 0.2
+        if n_pages > 1:
+            nxt = min(nxt, interval - (t % interval) + 0.05)
+        return nxt
+
+    def _wait(self, min_gap, started, n_pages):
+        """Dorme até virar o minuto/página ou até algo mudar — mas, quando é um
+        sensor que mudou, nunca redesenha antes de `min_gap` s. Com o aviso de rede na tela,
+        redesenha a cada virada de segundo (é o que faz a faixa piscar)."""
+        def boundary():
+            nxt = self._next_boundary(min_gap, n_pages)
+            if getattr(self, "_blink", False):
+                nxt = min(nxt, 1 - (time.time() % 1) + 0.02)
+            return nxt
+        if self.settings.wake.wait(boundary()) and not self.settings.changed.is_set():
+            gap = min_gap - (time.monotonic() - started)
+            if gap > 0:
+                time.sleep(min(gap, boundary()))
+
+    def run(self):
+        last_ok, count = None, 0
+        while True:
+            o = self.settings.get()
+            force = self.settings.changed.is_set()
+            self.settings.changed.clear()
+            self.settings.wake.clear()
+            if force:
+                self.collectors = {}      # configuração nova: recarrega tudo de todas as páginas
+            pages = page_configs(o)
+            n = len(pages)
+            # troca de página no ritmo do intervalo, alinhada ao relógio
+            idx = int(time.time() // o["interval"]) % n if n > 1 else 0
+            self.page = idx
+            p = pages[idx]
+            started = time.monotonic()
+            try:
+                c = self.coll(idx)
+                c.refresh(p, force)
+                data = c.collect(p)
+                data["page"] = (idx, n)
+                data["notices"] = NOTICES.active()
+                if data.get("radar"):
+                    data["radar"]["idx"] = self.anim_idx
+                last_ok = data
+                count += 1
+                if count == 1 or force:
+                    log(f"Tela gerada{' (configuração nova)' if force else ''}: "
+                        f"{n} página(s); página {idx + 1}: "
+                        f"{len(data['people'])} pessoas, {len(data['rooms'])} cômodos, "
+                        f"{len(data['energy']['devices'])} aparelhos, "
+                        f"{len(data['events'])} eventos, {len(data['sensors'])} sensores")
+            except Exception as e:  # noqa: BLE001
+                log(f"Erro lendo o HA: {e!r}")
+                data = dict(last_ok or {})
+                data["now"] = datetime.now()
+                data["layout"], data["clock_style"] = p.get("layout"), p.get("clock_style")
+                data["warning"] = "sem conexão com o HA"
+            bri, screen_on = self._display_state(o)
+            try:
+                if screen_on:
+                    keep = {}
+                    panel, upright = draw_screen(data, o.get("orientation", "landscape"), keep)
+                    self.store.set(panel, bri, upright)
+                    self._prepare_anim(p, data, keep.get("upright"), o.get("orientation", "landscape"))
+                else:
+                    self.anim = None
+                    self.store.set(self._black, 0)
+            except Exception as e:  # noqa: BLE001
+                log(f"Erro desenhando a tela: {e!r}")
+            if (bri, screen_on) != getattr(self, "_last_display", None):
+                shown = (bri if bri is not None else "o do aparelho") if screen_on else 0
+                log(f"Tela {'ligada' if screen_on else 'DESLIGADA'}, brilho {shown}")
+                self._last_display = (bri, screen_on)
+            self.renders = getattr(self, "renders", 0) + 1
+            if self.renders % 50 == 0:
+                log(f"{self.renders} redesenhos até agora "
+                    f"(último levou {(time.monotonic() - started) * 1000:.0f} ms)")
+            # nomes de Pessoas se revezando: redesenha a cada `interval` mesmo sem mudança
+            cycling = max(data.get("_people_pages") or 1, data.get("_info_pages") or 1) > 1
+            # faixa de aviso piscando (rede/aviso temporário): redesenha a cada segundo
+            self._blink = bool(data.get("net_alert") or data.get("notices")) and screen_on
+            self._wait(o["interval"], started, max(n, 2) if cycling else n)
+
+
+class RadarAnimator(threading.Thread):
+    """Passa os quadros do radar no Painel do quarto: cola só o cartão do radar sobre a última
+    tela desenhada pelo Dashboard e manda. Pausa um pouco no quadro mais recente."""
+    HOLD_LAST = 4          # o último quadro fica 4x mais tempo
+
+    def __init__(self, store, dash):
+        super().__init__(daemon=True, name="radar-anim")
+        self.store, self.dash = store, dash
+
+    def run(self):
+        frames = 0
+        while True:
+            a = self.dash.anim
+            if not a:
+                time.sleep(0.3)
+                continue
+            started = time.monotonic()
+            i = self.dash.anim_idx
+            i = 0 if i is None or i + 1 >= a["n"] else i + 1
+            try:
+                tile = render.radar_tile(a["data"], a["box"], i)
+                img = a["upright"].copy()
+                img.paste(tile, a["box"][:2])
+                jpeg = panel_jpeg(img, a["orientation"])
+                if self.dash.anim is a:          # a tela não mudou enquanto desenhava
+                    self.dash.anim_idx = i
+                    self.store.set_frame(jpeg)
+                    frames += 1
+                    if frames % 500 == 0:
+                        log(f"Radar: {frames} quadros animados "
+                            f"(último levou {(time.monotonic() - started) * 1000:.0f} ms)")
+            except Exception as e:  # noqa: BLE001
+                log(f"Animação do radar: {e!r}")
+                time.sleep(5)
+            delay = a["frame_ms"] / 1000 * (self.HOLD_LAST if i == a["n"] - 1 else 1)
+            time.sleep(max(0.05, delay - (time.monotonic() - started)))
+
+
+# --------------------------------------------------------------------------
+# Painel de edição (Ingress)
+# --------------------------------------------------------------------------
+ENTITY_DOMAINS = ("sensor", "weather", "person", "calendar", "input_number", "input_boolean",
+                  "todo", "binary_sensor", "switch", "light", "climate", "fan", "cover", "lock",
+                  "input_select", "input_text", "media_player", "device_tracker", "sun")
+
+
+def make_handler(store, settings, ha):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, body, ctype):
+            if isinstance(body, str):
+                body = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, obj, code=200):
+            self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
+
+        def _allowed(self):
+            if self.client_address[0] in INGRESS_PEERS:
+                return True
+            self._send(403, "acesso só pelo painel do Home Assistant", "text/plain; charset=utf-8")
+            return False
+
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            return json.loads(self.rfile.read(n) or b"{}") if n else {}
+
+        def do_GET(self):  # noqa: N802
+            if not self._allowed():
+                return
+            path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
+            try:
+                if path in ("/", "/index.html"):
+                    with open(EDITOR_FILE, "rb") as f:
+                        self._send(200, f.read(), "text/html; charset=utf-8")
+                elif path == "/preview.jpg":
+                    self._send(200, store.preview(), "image/jpeg")
+                elif path == "/api/config":
+                    self._json(settings.get())
+                elif path == "/api/entities":
+                    out = []
+                    for s in ha.states():
+                        dom = s["entity_id"].split(".", 1)[0]
+                        if dom in ENTITY_DOMAINS:
+                            a = s.get("attributes", {})
+                            e = {"id": s["entity_id"], "name": a.get("friendly_name", ""),
+                                 "state": s["state"], "unit": a.get("unit_of_measurement", "")}
+                            # o editor de Pessoas oferece só celulares (gps) que não são de ninguém
+                            if dom == "device_tracker":
+                                e["src"] = a.get("source_type") or ""
+                            elif dom == "person":
+                                e["trackers"] = a.get("device_trackers") or []
+                            out.append(e)
+                    out.sort(key=lambda x: x["id"])
+                    self._json(out)
+                else:
+                    self._send(404, "não encontrado", "text/plain; charset=utf-8")
+            except Exception as e:  # noqa: BLE001
+                log(f"Painel GET {path}: {e!r}")
+                self._json({"error": str(e)}, 500)
+
+        def do_POST(self):  # noqa: N802
+            path = urllib.parse.urlparse(self.path).path.rstrip("/")
+            if path == "/api/notify" and self.client_address[0] in INGRESS_PEERS + (CORE_PEER,):
+                try:                                     # notify.painel_quarto (plataforma rest)
+                    it = NOTICES.add(notify_to_notice(self._body()), "notify.painel_quarto")
+                    self._json({"ok": True, "text": it["text"]})
+                except Exception as e:  # noqa: BLE001
+                    log(f"notify: {e!r}")
+                    self._json({"error": str(e)}, 500)
+                return
+            if not self._allowed():
+                return
+            try:
+                if path == "/api/config":
+                    saved = settings.update(self._body())
+                    log("Configuração salva pelo painel")
+                    self._json(saved)
+                elif path == "/api/aviso":                # botão "Testar" da faixa Avisos
+                    it = NOTICES.add(self._body(), "teste do painel")
+                    self._json({"ok": True, "text": it["text"],
+                                "seconds": round(it["until"] - it["start"])})
+                elif path == "/api/preview":
+                    body = self._body()
+                    o = normalize(body, settings.get())
+                    pages = page_configs(o)
+                    try:
+                        idx = max(0, min(len(pages) - 1, int(body.get("preview_page", 0))))
+                    except (TypeError, ValueError):
+                        idx = 0
+                    p = pages[idx]
+                    c = Collector(ha)
+                    c.refresh(p, force=True)
+                    data = c.collect(p)
+                    data["page"] = (idx, len(pages))
+                    data["notices"] = NOTICES.active()
+                    _, upright = draw_screen(data, o.get("orientation", "landscape"))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Length", str(len(upright)))
+                    self.send_header("Cache-Control", "no-store")
+                    if data.get("radar_state"):          # o editor mostra o porquê
+                        self.send_header("X-Radar-State", urllib.parse.quote(data["radar_state"]))
+                    self.end_headers()
+                    self.wfile.write(upright)
+                else:
+                    self._send(404, "não encontrado", "text/plain; charset=utf-8")
+            except Exception as e:  # noqa: BLE001
+                log(f"Painel POST {path}: {e!r}")
+                self._json({"error": str(e)}, 500)
+
+    return Handler
+
+
+class Web(threading.Thread):
+    def __init__(self, store, settings, ha):
+        super().__init__(daemon=True, name="web")
+        self.server = ThreadingHTTPServer(("0.0.0.0", INGRESS_PORT),
+                                          make_handler(store, settings, ha))
+
+    def run(self):
+        log(f"Painel de edição ouvindo na porta {INGRESS_PORT} (Ingress)")
+        self.server.serve_forever()
+
+
+# --------------------------------------------------------------------------
+# USB / Painel do quarto
+# --------------------------------------------------------------------------
+def _usb_backend():
+    def find_lib(name):
+        found = ctypes.util.find_library(name)
+        if found:
+            return found
+        for p in ("/usr/lib/libusb-1.0.so.0", "/lib/libusb-1.0.so.0"):
+            if os.path.exists(p):
+                return p
+        return None
+    return libusb1.get_backend(find_library=find_lib)
+
+
+class Frame(threading.Thread):
+    def __init__(self, store, keepalive):
+        super().__init__(daemon=True, name="frame")
+        self.store, self.keepalive = store, keepalive
+        self.backend = _usb_backend()
+        if self.backend is None:
+            raise SystemExit("libusb não encontrada")
+
+    def _find(self, pid):
+        return usb.core.find(idVendor=VENDOR, idProduct=pid, backend=self.backend)
+
+    def _send(self, dev, jpeg, brightness, apply_brightness):
+        """Cabeçalho: A5 5A <variante> <tipo> <len32> <brilho> 00 00 00.
+        Tipo 0x05 = aplica o brilho do byte 8 (como o Frame Manager faz depois de
+        mudar o brilho); tipo normal (0x04) ignora esse byte.
+        NUNCA usar 0x06: é atualização de firmware."""
+        kind = 0x05 if apply_brightness else self.kind
+        data = (b"\xa5\x5a" + bytes([self.variant, kind]) + struct.pack("<I", len(jpeg))
+                + bytes([brightness & 0xFF, 0, 0, 0]) + jpeg)
+        dev.write(ENDPOINT_OUT, data + b"\x00" * ((-len(data)) % 16384), timeout=3000)
+
+    def _prepare(self, dev):
+        try:
+            if dev.is_kernel_driver_active(0):
+                dev.detach_kernel_driver(0)
+        except (usb.core.USBError, NotImplementedError):
+            pass
+        dev.set_configuration()
+        try:
+            dev.ctrl_transfer(0xC0, 0x04, 0x00, 0x00, 1)
+        except usb.core.USBError:
+            pass
+        # variante do protocolo informada pelo aparelho (SPF-87H: 09 04)
+        self.variant, self.kind = 0x18, 0x04
+        try:
+            r = bytes(dev.ctrl_transfer(0xC0, 0x01, 0, 0, 2, timeout=500))
+            if len(r) == 2 and r[1] == 0x04:
+                self.variant = r[0]
+        except usb.core.USBError:
+            pass
+        try:
+            cur = bytes(dev.ctrl_transfer(0xC0, 0x02, 0, 0, 1, timeout=500))[0]
+        except (usb.core.USBError, IndexError):
+            cur = None
+        log(f"Protocolo {self.variant:#04x}/{self.kind:#04x}; brilho atual no aparelho: {cur}")
+        return cur
+
+    def run(self):
+        waiting_logged, dev = False, None
+        while True:
+            try:
+                dev = self._find(PID_MONITOR)
+                if dev is None:
+                    st = self._find(PID_STORAGE)
+                    if st is not None:
+                        log("Painel do quarto em modo armazenamento; trocando para monitor")
+                        try:
+                            st.ctrl_transfer(0x80, 0x06, 0xFE, 0xFE, 254)
+                        except usb.core.USBError:
+                            pass
+                        time.sleep(2)
+                    elif not waiting_logged:
+                        log("Esperando o Painel do quarto no USB (escolha Mini Monitor nele)")
+                        waiting_logged = True
+                    time.sleep(0.2)
+                    continue
+                waiting_logged = False
+                log("Painel do quarto conectado em modo monitor")
+                self._prepare(dev)
+                # O brilho vai SEMPRE no primeiro frame de cada conexão (tipo 05), mesmo que o
+                # aparelho já tenha esse valor salvo. Com o firmware Patch B, o boot acende a tela,
+                # e só um tipo 05 com brilho 0 volta a desligá-la.
+                applied = None
+                sent_version, sent_at, first = None, 0.0, True
+                while True:
+                    version, jpeg, bri = self.store.get()
+                    now = time.monotonic()
+                    change_bri = bri is not None and bri != applied   # None = HA ainda não leu
+                    if change_bri or version != sent_version or now - sent_at >= self.keepalive:
+                        self._send(dev, jpeg, bri if bri is not None else 0, change_bri)
+                        sent_version, sent_at = version, now
+                        if change_bri:
+                            log(f"Brilho aplicado: {bri}")
+                            applied = bri
+                        if first:
+                            log("Primeira imagem enviada ao Painel do quarto")
+                            first = False
+                    time.sleep(0.05)          # rápido o bastante para a animação do radar
+            except usb.core.USBError as e:
+                log(f"USB caiu ({e}); esperando voltar")
+                try:
+                    usb.util.dispose_resources(dev)
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(0.5)
+            except Exception as e:  # noqa: BLE001
+                log(f"Erro inesperado no USB: {e!r}")
+                time.sleep(2)
+
+
+def main():
+    settings = Settings()
+    ha = HA()
+    log(f"Iniciando: {json.dumps(settings.get(), ensure_ascii=False)}")
+    o = settings.get()
+    panel, upright = draw_screen({"now": datetime.now(), "warning": "carregando...",
+                                  "layout": o.get("layout"), "clock_style": o.get("clock_style")},
+                                 o.get("orientation", "landscape"))
+    store = Store(panel, brightness=None)     # brilho só depois de ler o HA
+    store.set(panel, None, upright)
+    cache = StateCache(ha)
+    Frame(store, settings.keepalive).start()
+    dash = Dashboard(store, settings, cache)
+    NOTICES.wake = settings.wake
+    dash.start()
+    Watcher(settings, cache, dash).start()
+    RadarAnimator(store, dash).start()
+    Web(store, settings, ha).start()
+    while True:
+        time.sleep(3600)
+
+
+if __name__ == "__main__":
+    main()
