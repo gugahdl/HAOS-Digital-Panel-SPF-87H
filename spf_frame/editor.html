@@ -216,6 +216,7 @@
       <select data-key="agenda_mode" id="agenda_mode">
         <option value="calendar">Calendário (próximos eventos)</option>
         <option value="todo">Lista de tarefas (pendentes)</option>
+        <option value="both">Tarefas e calendário, revezando</option>
       </select></label>
     <div id="cal_box">
       <div class="checks" id="calendars"></div>
@@ -229,7 +230,12 @@
     <div class="grid3" style="margin-top:12px">
       <label class="f"><span>Dias à frente</span>
         <input type="number" min="1" max="31" data-key="agenda_days"></label>
+      <label class="f" id="alt_box"><span>Revezar a cada (s)</span>
+        <input type="number" min="5" max="600" data-key="agenda_alt"></label>
     </div>
+    <p class="hint" id="alt_hint">Revezando: o bloco mostra as tarefas e depois a agenda, com duas
+      bolinhas no canto. Se um dos dois estiver vazio, fica só o outro. Se uma lista ficar fora do
+      ar (ex.: iCloud), os últimos itens dela continuam na tela.</p>
     <label class="f"><span>Esconder eventos/tarefas que contêm (um por linha)</span>
       <textarea id="agenda_hide" placeholder="ex.: Orar pela"></textarea></label>
     <label class="f"><span>Quando aparece</span>
@@ -533,7 +539,7 @@ function fillDatalists() {
 // ---- páginas: chaves que cada página pode ter diferentes (igual ao PAGE_KEYS do add-on)
 const PAGE_KEYS = ["weather_entity", "forecast_entity", "power_entity", "energy_today_entity",
   "tariff_entity", "room_energy_entity", "devices", "rooms", "people", "calendars", "agenda_days", "agenda_hide",
-  "agenda_mode", "todo_lists", "layout", "clock_style", "sensors", "radar", "daily_entity",
+  "agenda_mode", "agenda_alt", "todo_lists", "layout", "clock_style", "sensors", "radar", "daily_entity",
   "forecast_rooms", "people_only_home", "agenda_show"];
 const MAX_PAGES = 3;
 
@@ -973,9 +979,11 @@ function read() {
 }
 
 function toggleAgenda() {
-  const todo = $("#agenda_mode").value === "todo";
-  $("#cal_box").style.display = todo ? "none" : "";
-  $("#todo_box").style.display = todo ? "" : "none";
+  const m = $("#agenda_mode").value;
+  $("#cal_box").style.display = m === "todo" ? "none" : "";
+  $("#todo_box").style.display = m === "calendar" ? "none" : "";
+  $("#alt_box").style.display = m === "both" ? "" : "none";
+  $("#alt_hint").style.display = m === "both" ? "" : "none";
 }
 $("#agenda_mode").addEventListener("change", toggleAgenda);
 

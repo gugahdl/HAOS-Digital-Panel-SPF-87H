@@ -1360,10 +1360,29 @@ def _draw_block(d, block, box, data, now, extras, tile=None):
         draw_sensors(d, box, data.get("sensors") or [])
     elif block == "internet":
         draw_internet(d, box, data.get("internet"), now)
-    elif data.get("agenda_mode") == "todo":
-        draw_todos(d, box, data.get("todos") or [], now)
     else:
-        draw_agenda(d, box, data.get("events") or [], now)
+        view, pager = agenda_view(data)
+        if view == "todo":
+            draw_todos(d, box, data.get("todos") or [], now)
+        else:
+            draw_agenda(d, box, data.get("events") or [], now)
+        if pager:
+            _dots(d, pager, box[2] - 16, box[1] + 23)
+
+
+def agenda_view(data, t=None):
+    """O que o bloco Tarefas/Agenda mostra agora: ("todo"|"calendar", bolinhas ou None).
+    No modo "both" os dois se revezam a cada `agenda_alt` s, alinhado ao relógio; se um dos
+    lados estiver vazio, fica só o outro (sem revezar)."""
+    mode = data.get("agenda_mode") or "calendar"
+    if mode != "both":
+        return ("todo" if mode == "todo" else "calendar"), None
+    has_todo, has_cal = bool(data.get("todos")), bool(data.get("events"))
+    if has_todo != has_cal or not has_todo:
+        return ("calendar" if has_cal else "todo"), None
+    alt = max(2, int(data.get("agenda_alt") or 15))
+    i = int((time.time() if t is None else t) // alt) % 2
+    return ("todo", "calendar")[i], (i, 2)
 
 
 def render(data, portrait=False):

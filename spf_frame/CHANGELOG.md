@@ -1,5 +1,15 @@
 # Mudanças
 
+## 0.20.0 — 02/12/2026
+
+- **Tarefas e calendário revezando no mesmo bloco:** o bloco de baixo ganhou a opção "Tarefas e
+  calendário, revezando". Ele mostra as tarefas e depois a agenda, trocando a cada 15 s (dá para
+  mudar no editor), com duas bolinhas no canto. Se um dos dois estiver vazio, fica só o outro.
+- **As tarefas não trocam mais de lista sozinhas:** quando uma lista sai do ar por um tempo
+  (o iCloud às vezes fica minutos sem responder), o painel continua mostrando os últimos itens
+  dela em vez de mostrar só as outras listas. Os itens ficam guardados, então valem também
+  depois de reiniciar o add-on.
+
 ## 0.19.0 — 02/12/2026
 
 - **Bloco novo: Internet.** Mostra se a internet está online (e há quanto tempo está estável) ou

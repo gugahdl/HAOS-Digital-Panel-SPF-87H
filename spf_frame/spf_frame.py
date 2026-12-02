@@ -35,6 +35,8 @@ import render
 
 OPTIONS_FILE = "/data/options.json"
 LAYOUT_FILE = "/data/layout.json"
+TODO_CACHE_FILE = "/data/todo_cache.json"   # últimos itens de cada lista (se ela cair, continuam na tela)
+AGENDA_MODES = ("calendar", "todo", "both")
 EDITOR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "editor.html")
 API = "http://supervisor/core/api"
 WS_URL = "ws://supervisor/core/websocket"
@@ -64,7 +66,8 @@ DEFAULTS = {
     "brightness_entity": "input_number.painel_quarto_brilho",
     "screen_entity": "input_boolean.painel_quarto_tela",
     "orientation": "landscape",
-    "agenda_mode": "calendar",     # "calendar" ou "todo" (bloco de baixo)
+    "agenda_mode": "calendar",     # "calendar" | "todo" | "both" (os dois revezando no bloco)
+    "agenda_alt": 15,              # modo "both": segundos de cada um (tarefas ↔ agenda)
     "todo_lists": [],              # vazio = todas as todo.* com itens
     "layout": [],                  # linhas de blocos; vazio = padrão da orientação
     "clock_style": "big",          # "big" | "compact" | "strip" (faixa fina)
@@ -325,7 +328,8 @@ EDITABLE = tuple(DEFAULTS)
 PAGE_KEYS = ("weather_entity", "forecast_entity", "power_entity", "energy_today_entity",
              "tariff_entity", "room_energy_entity", "devices", "rooms", "people", "calendars",
              "agenda_days",
-             "agenda_hide", "agenda_mode", "todo_lists", "layout", "clock_style", "sensors",
+             "agenda_hide", "agenda_mode", "agenda_alt", "todo_lists", "layout", "clock_style",
+             "sensors",
              "radar", "daily_entity", "forecast_rooms", "people_only_home", "agenda_show")
 MAX_PAGES = 3
 DEFAULTS["extra_pages"] = []      # páginas 2 e 3 (a página 1 são as chaves do topo)
@@ -403,7 +407,7 @@ def normalize(raw, base):
             o[k] = [s(x) for x in raw[k] if s(x)]
     if raw.get("orientation") in ORIENTATIONS:
         o["orientation"] = raw["orientation"]
-    if raw.get("agenda_mode") in ("calendar", "todo"):
+    if raw.get("agenda_mode") in AGENDA_MODES:
         o["agenda_mode"] = raw["agenda_mode"]
     if "daily_entity" in raw:
         o["daily_entity"] = s(raw["daily_entity"])
@@ -449,7 +453,7 @@ def normalize(raw, base):
                         and "." in s(x.get("entity"))][:MAX_SENSORS]
     if isinstance(raw.get("radar"), dict):
         o["radar"] = _norm_radar(raw["radar"], o.get("radar") or DEFAULT_RADAR)
-    for k, lo, hi in (("agenda_days", 1, 31), ("interval", 2, 600)):
+    for k, lo, hi in (("agenda_days", 1, 31), ("interval", 2, 600), ("agenda_alt", 5, 600)):
         if k in raw:
             try:
                 o[k] = max(lo, min(hi, int(raw[k])))
@@ -718,7 +722,7 @@ def watched_entities(o, people_ids, todo_ids=()):
             ids |= {r.get("temperature"), r.get("humidity")}
     if "people" in blocks:
         ids |= set(people_ids)
-    if "agenda" in blocks and o.get("agenda_mode") == "todo":
+    if "agenda" in blocks and o.get("agenda_mode") in ("todo", "both"):
         ids |= set(todo_ids)      # o estado de uma todo.* = nº de itens pendentes
     if "sensors" in blocks:
         ids |= {x.get("entity") for x in o.get("sensors") or []}
@@ -856,6 +860,37 @@ def fnum(state):
         return None
 
 
+_TODO_CACHE = None
+_TODO_LOCK = threading.Lock()
+
+
+def todo_cache():
+    """Últimos itens de cada todo.* (por lista), guardados em /data: se a lista ficar
+    indisponível (iCloud fora do ar, HA reiniciando), a tela continua com eles."""
+    global _TODO_CACHE
+    with _TODO_LOCK:
+        if _TODO_CACHE is None:
+            try:
+                with open(TODO_CACHE_FILE, encoding="utf-8") as f:
+                    _TODO_CACHE = json.load(f)
+                if not isinstance(_TODO_CACHE, dict):
+                    _TODO_CACHE = {}
+            except (OSError, ValueError):
+                _TODO_CACHE = {}
+        return _TODO_CACHE
+
+
+def save_todo_cache():
+    with _TODO_LOCK:
+        try:
+            tmp = TODO_CACHE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(_TODO_CACHE or {}, f, ensure_ascii=False)
+            os.replace(tmp, TODO_CACHE_FILE)
+        except OSError as e:
+            log(f"Não consegui guardar as tarefas: {e}")
+
+
 class Collector:
     """Junta os dados da tela. Agenda/pessoas e previsão ficam em cache."""
     SLOW_EVERY = 300
@@ -865,6 +900,7 @@ class Collector:
         self.ha = ha
         self.events, self.people_ids, self.forecast = [], [], None
         self.todo_ids, self.todos, self.todo_sig = [], [], None
+        self._stale = set()            # listas mostrando itens guardados (fora do ar)
         self.slow_at = self.forecast_at = 0.0
 
     def refresh(self, o, force=False):
@@ -893,10 +929,11 @@ class Collector:
     def _refresh_slow(self, o):
         now = datetime.now().astimezone()
         blocks = page_blocks(o)
-        todo_mode = o.get("agenda_mode") == "todo"
+        todo_mode = o.get("agenda_mode") in ("todo", "both")
+        cal_mode = o.get("agenda_mode") != "todo"
         agenda = "agenda" in blocks
         need_states = ((not o["people"] and "people" in blocks)
-                       or (agenda and not todo_mode and not o["calendars"])
+                       or (agenda and cal_mode and not o["calendars"])
                        or (agenda and todo_mode and not o.get("todo_lists")))
         states = self.ha.states() if need_states else []
         if "people" not in blocks:
@@ -910,14 +947,22 @@ class Collector:
         if not agenda:
             self.todo_ids, self.todos, self.todo_sig, self.events = [], [], None, []
             return
-        if todo_mode:
+        mode = o.get("agenda_mode")
+        if mode in ("todo", "both"):
+            # automático: listas com itens; uma lista que caiu (ex.: iCloud fora do ar) continua
+            # se tinha itens da última vez — senão a tela trocava de lista sozinha
+            cache = todo_cache()
             self.todo_ids = list(o.get("todo_lists") or sorted(
-                s["entity_id"] for s in states
-                if s["entity_id"].startswith("todo.") and s["state"] not in ("0", "unavailable")))
+                s["entity_id"] for s in states if s["entity_id"].startswith("todo.")
+                and (s["state"] not in ("0", "unavailable", "unknown")
+                     or (s["state"] in ("unavailable", "unknown")
+                         and (cache.get(s["entity_id"]) or {}).get("items")))))
             self._refresh_todos(o)
+        else:
+            self.todo_ids, self.todos, self.todo_sig = [], [], None
+        if mode == "todo":
             self.events = []
             return
-        self.todo_ids = []
         cals = o["calendars"] or sorted(s["entity_id"] for s in states
                                         if s["entity_id"].startswith("calendar."))
         hide = [h.lower() for h in o.get("agenda_hide", [])]
@@ -945,17 +990,32 @@ class Collector:
 
     def _refresh_todos(self, o):
         hide = [h.lower() for h in o.get("agenda_hide", [])]
+        cache = todo_cache()
         items = []
         sig = []
+        dirty = False
         for tid in self.todo_ids:
             st = self.ha.state(tid)
-            sig.append((tid, st.get("state") if st else None))
-            name = (st or {}).get("attributes", {}).get("friendly_name", tid)
-            try:
-                raw = self.ha.todo_items(tid)
-            except Exception as e:  # noqa: BLE001
-                log(f"Tarefas {tid}: {e}")
-                continue
+            state = st.get("state") if st else None
+            sig.append((tid, state))
+            name = (st or {}).get("attributes", {}).get("friendly_name") or                 (cache.get(tid) or {}).get("name") or tid
+            raw = None
+            if state not in (None, "unavailable", "unknown"):
+                try:
+                    raw = self.ha.todo_items(tid)
+                except Exception as e:  # noqa: BLE001
+                    log(f"Tarefas {tid}: {e}")
+            if raw is None:            # lista fora do ar: usa os últimos itens conhecidos
+                raw = (cache.get(tid) or {}).get("items") or []
+                if raw and tid not in self._stale:
+                    log(f"Tarefas {tid} indisponível ({state}): mostrando os últimos {len(raw)} itens")
+                self._stale.add(tid)
+            else:
+                self._stale.discard(tid)
+                keep = [{"summary": it.get("summary"), "due": it.get("due")} for it in raw]
+                if (cache.get(tid) or {}).get("items") != keep or cache[tid].get("name") != name:
+                    cache[tid] = {"name": name, "items": keep}
+                    dirty = True
             for it in raw:
                 summary = (it.get("summary") or "").strip()
                 if not summary or any(h in summary.lower() for h in hide):
@@ -973,6 +1033,8 @@ class Collector:
                         pass
                 items.append({"summary": summary, "due": due_dt, "has_time": has_time,
                               "list": name})
+        if dirty:
+            save_todo_cache()
         # com prazo primeiro (mais próximo antes), depois sem prazo na ordem da lista
         items.sort(key=lambda x: (x["due"] is None, x["due"] or datetime.max))
         self.todos = items
@@ -1118,7 +1180,8 @@ class Collector:
                     data["layout"], str(o.get("orientation", "")).startswith("portrait"), "agenda")
         data["events"] = self.events
         data["agenda_mode"] = o.get("agenda_mode", "calendar")
-        if data["agenda_mode"] == "todo" and "agenda" in blocks:
+        data["agenda_alt"] = o.get("agenda_alt", 15)
+        if data["agenda_mode"] in ("todo", "both") and "agenda" in blocks:
             if self._todos_changed():          # alguém marcou/adicionou item
                 self._refresh_todos(o)
             data["todos"] = self.todos
@@ -1328,12 +1391,15 @@ class Dashboard(threading.Thread):
         return bri, on
 
     @staticmethod
-    def _next_boundary(interval, n_pages):
-        """Segundos até a próxima virada de minuto ou de página (o que vier antes)."""
+    def _next_boundary(interval, n_pages, alt=0):
+        """Segundos até a próxima virada de minuto, de página ou do revezamento
+        Tarefas ↔ Agenda (o que vier antes)."""
         t = time.time()
         nxt = 60 - (t % 60) + 0.2
         if n_pages > 1:
             nxt = min(nxt, interval - (t % interval) + 0.05)
+        if alt:
+            nxt = min(nxt, alt - (t % alt) + 0.05)
         return nxt
 
     def _wait(self, min_gap, started, n_pages):
@@ -1341,7 +1407,7 @@ class Dashboard(threading.Thread):
         sensor que mudou, nunca redesenha antes de `min_gap` s. Com o aviso de rede na tela,
         redesenha a cada virada de segundo (é o que faz a faixa piscar)."""
         def boundary():
-            nxt = self._next_boundary(min_gap, n_pages)
+            nxt = self._next_boundary(min_gap, n_pages, getattr(self, "_agenda_alt", 0))
             if getattr(self, "_blink", False):
                 nxt = min(nxt, 1 - (time.time() % 1) + 0.02)
             return nxt
@@ -1413,6 +1479,11 @@ class Dashboard(threading.Thread):
                           data.get("_energy_pages") or 1) > 1
             # faixa de aviso piscando (rede/aviso temporário): redesenha a cada segundo
             self._blink = bool(data.get("net_alert") or data.get("notices")) and screen_on
+            # Tarefas ↔ Agenda revezando no mesmo bloco: redesenha na troca
+            self._agenda_alt = (max(2, int(data.get("agenda_alt") or 15))
+                                if screen_on and "agenda" in render.blocks_in(
+                                    data.get("layout"), str(o.get("orientation", "")).startswith("portrait"))
+                                and render.agenda_view(data)[1] else 0)
             self._wait(o["interval"], started, max(n, 2) if cycling else n)
 
 
