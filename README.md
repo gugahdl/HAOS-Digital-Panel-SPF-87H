@@ -23,7 +23,8 @@ USB no modo *Mini Monitor*, num painel de parede.
 - **Relógio:** grande, compacto ou em faixa fina.
 - **Clima e previsão:** previsão de vários dias em gráfico, com chuva em mm e em %.
 - **Radar de chuva animado:** dados do RainViewer. Aparece sozinho quando está chovendo ou vai chover.
-- **Energia:** potência agora, consumo do dia e custo, com até 6 aparelhos.
+- **Energia:** potência agora, consumo do dia e custo, com até 40 aparelhos (os que não cabem se revezam).
+- **Internet:** online/offline (há quanto tempo) e ping com nota (Ótima, Boa, Regular, Ruim).
 - **Pessoas:** pode mostrar só quem está em casa.
 - **Cômodos e sensores:** qualquer entidade do HA.
 - **Tarefas ou agenda:** pode aparecer só quando um sensor indicar que você está por perto.
@@ -153,7 +154,8 @@ USB in *Mini Monitor* mode, into a wall panel.
 - **Weather and forecast:** multi-day forecast chart with rain in mm and %.
 - **Animated rain radar:** RainViewer data. It shows up on its own when it is raining or rain is
   expected.
-- **Energy:** current power, today's consumption and cost, with up to 6 devices.
+- **Energy:** current power, today's usage and cost, with up to 40 devices (extra ones rotate).
+- **Internet:** online/offline (for how long) and ping with a grade (great, good, fair, poor).
 - **People:** optionally only who is at home.
 - **Rooms and sensors:** any HA entity.
 - **To-dos or calendar:** can be shown only when a sensor says you are nearby.

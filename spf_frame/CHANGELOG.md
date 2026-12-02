@@ -1,5 +1,34 @@
 # Mudanças
 
+## 0.19.0 — 02/12/2026
+
+- **Bloco novo: Internet.** Mostra se a internet está online (e há quanto tempo está estável) ou
+  "Sem internet" em vermelho (e há quanto tempo caiu), mais o ping com uma nota: até 30 ms
+  **Ótima**, até 70 **Boa**, até 150 **Regular**, acima disso **Ruim**. Numa linha sozinho vira
+  uma faixa fina; dividindo a linha com outro bloco, vira cartão. Não roda teste de velocidade.
+- No editor, cartão "Internet": a entidade online/offline (vazio = a mesma da queda de rede) e o
+  ping (sensor em ms ou o binary_sensor da integração Ping, que tem o tempo médio de resposta).
+
+## 0.18.0 — 01/12/2026
+
+- **Pessoas do tamanho do cartão Chuva:** na linha Energia + Pessoas, Pessoas fica sempre da
+  largura do mapa (com ou sem o mapa na tela) e a Energia ganha o resto. Cabem 4 nomes com a letra
+  grande ou 5 com a letra menor; de 6 em diante eles se revezam.
+- **Bolinhas da Energia não cobrem mais o título:** se não couberem entre "ENERGIA" e a potência
+  total, vão para o canto inferior direito, ao lado do rodapé.
+- **Energia sem o limite de 12 aparelhos** (agora até 40): o editor mostra mais campos e tem o
+  botão "+ Aparelho". Os que não cabem se revezam em páginas.
+
+## 0.17.0 — 30/11/2026
+
+- **Data mais baixa:** a faixa da data/hora (estilo "faixa") ficou cerca de 20% menor (46 → 37 px).
+- **Previsão mais baixa no retrato** (250 → 200 px): devolve o espaço que a faixa Avisos ocupou. Com
+  essa altura, máxima e mínima de cada dia aparecem em texto (27°/22°) no lugar do gráfico.
+- **Energia com até 12 aparelhos:** os que não cabem no cartão se revezam em páginas a cada
+  intervalo, com bolinhas no cabeçalho.
+- **Consumo do quarto no rodapé da Energia:** campo novo "Consumo de hoje (quarto)". Com ele, o
+  rodapé mostra "Quarto 3,1 · Casa 9,8 kWh" (o R$ sai se não couber).
+
 ## 0.16.0 — 29/11/2026
 
 - **Agora se chama Painel do quarto:** muda o nome do add-on, o painel do menu e os textos. Também mudam:

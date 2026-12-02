@@ -52,6 +52,7 @@ DEFAULTS = {
     "power_entity": "",
     "energy_today_entity": "",
     "tariff_entity": "",
+    "room_energy_entity": "",      # consumo de hoje só do quarto (rodapé "Quarto x · Casa y")
     "devices": [],                 # [{"name": "", "power": "sensor.x", "energy": "sensor.y"}]
     "rooms": [],                   # [{"name": "", "temperature": "sensor.x", "humidity": ""}]
     "people": [],
@@ -74,7 +75,7 @@ DEFAULTS = {
 }
 MAX_SENSORS = 8
 MAX_PEOPLE = 12                    # pessoas: {name, entity} — person.* ou device_tracker.*
-MAX_DEVICES = 6                   # energia: 4–6 aparecem em 2 colunas se o cartão for largo
+MAX_DEVICES = 40                  # energia: os que não cabem no cartão revezam em páginas
 # mapa de chuva: lat/lon vazios = local da casa (zone.home); zoom 8 como o weather-radar-card
 DEFAULT_RADAR = {"lat": "", "lon": "", "zoom": 8, "animate": True, "frame_ms": 500,
                  "past_minutes": 120, "labels": True,
@@ -89,6 +90,10 @@ RADAR_SHOW = ("always", "auto", "entity")
 # faixa de queda de rede (vale para todas as páginas): aparece só quando `entity` indica problema
 DEFAULT_NET_ALERT = {"entity": "", "text": "SEM INTERNET"}
 DEFAULTS["net_alert"] = dict(DEFAULT_NET_ALERT)
+# bloco Internet: `entity` = online/offline (vazio = a mesma da queda de rede);
+# `ping` = sensor em ms (ou o binary_sensor do Ping, que tem o atributo round_trip_time_avg)
+DEFAULT_INTERNET = {"entity": "", "ping": ""}
+DEFAULTS["internet"] = dict(DEFAULT_INTERNET)
 # bloco Tarefas/Agenda: "always" | "entity" (só enquanto a entidade indica presença + hold_min)
 DEFAULT_AGENDA_SHOW = {"mode": "always", "entity": "", "hold_min": 10}
 DEFAULTS["agenda_show"] = dict(DEFAULT_AGENDA_SHOW)
@@ -106,6 +111,31 @@ def net_problem(st):
     if (st.get("attributes") or {}).get("device_class") == "problem":
         return s == "on"
     return s in NET_BAD
+
+
+def internet_entities(o):
+    """(entidade online/offline, entidade do ping) do bloco Internet."""
+    net = o.get("internet") or {}
+    ping = net.get("ping") or ""
+    online = net.get("entity") or (o.get("net_alert") or {}).get("entity") or ""
+    if not online and ping.startswith("binary_sensor."):
+        online = ping                     # o binary_sensor do Ping já diz se responde
+    return online, ping
+
+
+def ping_ms(st):
+    """Ping em ms: estado de um sensor (ms ou s) ou atributo do binary_sensor do Ping."""
+    if not st:
+        return None
+    a = st.get("attributes") or {}
+    try:
+        if str(st.get("entity_id", "")).startswith("binary_sensor."):
+            v = a.get("round_trip_time_avg")
+            return None if v is None else float(v)
+        v = float(st["state"])
+    except (TypeError, ValueError, KeyError):
+        return None
+    return v * 1000 if a.get("unit_of_measurement") == "s" else v
 
 
 def _changed_at(st):
@@ -293,7 +323,8 @@ HELPERS = {
 EDITABLE = tuple(DEFAULTS)
 # o que cada página pode ter de diferente (o resto — orientação, intervalo, brilho/tela — é global)
 PAGE_KEYS = ("weather_entity", "forecast_entity", "power_entity", "energy_today_entity",
-             "tariff_entity", "devices", "rooms", "people", "calendars", "agenda_days",
+             "tariff_entity", "room_energy_entity", "devices", "rooms", "people", "calendars",
+             "agenda_days",
              "agenda_hide", "agenda_mode", "todo_lists", "layout", "clock_style", "sensors",
              "radar", "daily_entity", "forecast_rooms", "people_only_home", "agenda_show")
 MAX_PAGES = 3
@@ -340,7 +371,8 @@ def normalize(raw, base):
         return v.strip() if isinstance(v, str) else ""
 
     for k in ("weather_entity", "forecast_entity", "power_entity",
-              "energy_today_entity", "tariff_entity", "brightness_entity", "screen_entity"):
+              "energy_today_entity", "tariff_entity", "room_energy_entity",
+              "brightness_entity", "screen_entity"):
         if k in raw:
             o[k] = s(raw[k])
     if isinstance(raw.get("devices"), list):
@@ -384,6 +416,8 @@ def normalize(raw, base):
         na.update({k: s(raw["net_alert"].get(k)) for k in ("entity", "text") if k in raw["net_alert"]})
         na["text"] = na["text"] or DEFAULT_NET_ALERT["text"]
         o["net_alert"] = na
+    if isinstance(raw.get("internet"), dict):
+        o["internet"] = {k: s(raw["internet"].get(k)) for k in DEFAULT_INTERNET}
     if isinstance(raw.get("info_items"), list):
         o["info_items"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
                            for x in raw["info_items"]
@@ -675,7 +709,8 @@ def watched_entities(o, people_ids, todo_ids=()):
     if "weather" in blocks or "forecast" in blocks:
         ids.add(o.get("weather_entity"))
     if "energy" in blocks:
-        ids |= {o.get(k) for k in ("power_entity", "energy_today_entity", "tariff_entity")}
+        ids |= {o.get(k) for k in ("power_entity", "energy_today_entity", "tariff_entity",
+                                   "room_energy_entity")}
         for d in o["devices"]:
             ids |= {d.get("power"), d.get("energy")}
     if "rooms" in blocks or ("forecast" in blocks and o.get("forecast_rooms")):
@@ -689,6 +724,8 @@ def watched_entities(o, people_ids, todo_ids=()):
         ids |= {x.get("entity") for x in o.get("sensors") or []}
     if "notices" in blocks:
         ids |= {x.get("entity") for x in o.get("info_items") or []}
+    if "internet" in blocks:
+        ids |= set(internet_entities(o))
     if "radar" in blocks:                 # regra de mostrar/esconder o bloco Chuva
         rd = o.get("radar") or {}
         if rd.get("show") == "auto":
@@ -1067,6 +1104,8 @@ class Collector:
                     o.get("layout"), str(o.get("orientation", "")).startswith("portrait"), "radar")
                 data.pop("radar")
         self._net_alert(o, data)
+        if "internet" in blocks:
+            self._internet(o, data)
         if "agenda" in blocks:
             show, why = self._agenda_visible(o)
             data["agenda_state"] = ("visível: " if show else "escondido: ") + why
@@ -1113,6 +1152,19 @@ class Collector:
                     total += float(f["precipitation"])
                     seen = True
         return total if seen else None
+
+    def _internet(self, o, data):
+        """Bloco Internet: online/offline (desde quando) e ping."""
+        online_id, ping_id = internet_entities(o)
+        st = self.ha.state(online_id) if online_id else None
+        s = str((st or {}).get("state", "")).lower()
+        online = None if s in ("", "unknown", "unavailable") else not net_problem(st)
+        pst = st if ping_id == online_id else (self.ha.state(ping_id) if ping_id else None)
+        if pst is not None and "entity_id" not in pst:
+            pst = dict(pst, entity_id=ping_id)
+        data["internet"] = {"online": online, "since": _changed_at(st) if online is not None else None,
+                            "ping": ping_ms(pst) if online is not False else None,
+                            "configured": bool(online_id or ping_id)}
 
     def _net_alert(self, o, data):
         """Faixa piscando quando a entidade de rede indica queda (nada configurado = nunca)."""
@@ -1203,7 +1255,8 @@ class Collector:
         devices = [{"name": d["name"], "power": fnum(ha.state(d["power"])),
                     "kwh": fnum(ha.state(d["energy"])) if d.get("energy") else None}
                    for d in o["devices"]]
-        data["energy"] = {"power": fnum(ha.state(o["power_entity"])), "kwh": kwh,
+        room = fnum(ha.state(o["room_energy_entity"])) if o.get("room_energy_entity") else None
+        data["energy"] = {"power": fnum(ha.state(o["power_entity"])), "kwh": kwh, "room_kwh": room,
                           "devices": devices,
                           "cost": kwh * tariff if kwh is not None and tariff else None}
 
@@ -1356,7 +1409,8 @@ class Dashboard(threading.Thread):
                 log(f"{self.renders} redesenhos até agora "
                     f"(último levou {(time.monotonic() - started) * 1000:.0f} ms)")
             # nomes de Pessoas se revezando: redesenha a cada `interval` mesmo sem mudança
-            cycling = max(data.get("_people_pages") or 1, data.get("_info_pages") or 1) > 1
+            cycling = max(data.get("_people_pages") or 1, data.get("_info_pages") or 1,
+                          data.get("_energy_pages") or 1) > 1
             # faixa de aviso piscando (rede/aviso temporário): redesenha a cada segundo
             self._blink = bool(data.get("net_alert") or data.get("notices")) and screen_on
             self._wait(o["interval"], started, max(n, 2) if cycling else n)

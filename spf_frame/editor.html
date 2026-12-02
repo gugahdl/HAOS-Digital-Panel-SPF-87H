@@ -183,11 +183,14 @@
         <input type="text" data-key="energy_today_entity" data-dom="sensor"><div class="ent-info"></div></label>
       <label class="f"><span>Tarifa R$/kWh (vazio = sem R$)</span>
         <input type="text" data-key="tariff_entity" data-dom="input_number,sensor"><div class="ent-info"></div></label>
+      <label class="f"><span>Consumo de hoje (quarto, opcional)</span>
+        <input type="text" data-key="room_energy_entity" data-dom="sensor"><div class="ent-info"></div></label>
     </div>
     <div id="devices"></div>
-    <p class="hint">Até 6 aparelhos. Do 4º em diante, o bloco usa 2 colunas quando é largo
-      (Energia sozinha na linha, ou no retrato); se a coluna ficar apertada, mostra só a potência.
-      Num bloco estreito aparecem os que couberem.</p>
+    <button type="button" id="add_device">+ Aparelho</button>
+    <p class="hint">Quantos aparelhos quiser (até 40). Do 4º em diante, o bloco usa 2 colunas quando é largo
+      (Energia sozinha na linha); se a coluna ficar apertada, mostra só a potência.
+      Os que não couberem no bloco se revezam em páginas (bolinhas no cabeçalho, ou no rodapé se o cartão for estreito).</p>
   </section>
 
   <section class="card">
@@ -243,6 +246,24 @@
     </div>
     <p class="hint" id="ag_hint">Escondido, as outras linhas crescem (a Previsão primeiro). Se o sensor
       ficar sem leitura, o bloco aparece.</p>
+  </section>
+
+  <section class="card">
+    <h2>Internet</h2>
+    <p class="hint" style="margin-top:0">Ponha o bloco <b>Internet</b> na disposição. Numa linha sozinho
+      ele vira uma faixa fina; dividindo a linha com outro bloco, vira cartão. Mostra se está online
+      (e há quanto tempo) e o ping, com uma nota: até 30 ms <b>Ótima</b>, até 70 <b>Boa</b>, até 150
+      <b>Regular</b>, acima disso <b>Ruim</b>.</p>
+    <div class="grid3">
+      <label class="f"><span>Online/offline (vazio = a mesma da queda de rede)</span>
+        <input type="text" id="inet_entity" data-dom="any" placeholder="binary_sensor.internet">
+        <div class="ent-info"></div></label>
+      <label class="f"><span>Ping (sensor em ms ou binary_sensor do Ping)</span>
+        <input type="text" id="inet_ping" data-dom="any" placeholder="binary_sensor.ping_cloudflare">
+        <div class="ent-info"></div></label>
+    </div>
+    <p class="hint">A integração <b>Ping (ICMP)</b> do HA cria o binary_sensor e, desativado por padrão,
+      o sensor "Tempo de ida e volta médio". Qualquer um dos dois serve aqui.</p>
   </section>
 
   <section class="card">
@@ -443,6 +464,17 @@ function slotRows(container, title, fields, values, n = SLOTS) {
   }
 }
 
+const DEVICE_FIELDS = [["name", "Nome"], ["power", "Potência agora (W)", "sensor"],
+                       ["energy", "Consumo hoje (kWh)", "sensor"]];
+function deviceRows(values, n) {
+  slotRows($("#devices"), "Aparelho", DEVICE_FIELDS, values, Math.min(40, Math.max(6, n)));
+}
+document.addEventListener("click", ev => {
+  if (ev.target.id !== "add_device") return;
+  const cur = readSlots($("#devices"));
+  deviceRows(cur, cur.length + 1);
+});
+
 function readSlots(container) {
   return $$(".slot", container).map(slot => {
     const o = {};
@@ -500,7 +532,7 @@ function fillDatalists() {
 
 // ---- páginas: chaves que cada página pode ter diferentes (igual ao PAGE_KEYS do add-on)
 const PAGE_KEYS = ["weather_entity", "forecast_entity", "power_entity", "energy_today_entity",
-  "tariff_entity", "devices", "rooms", "people", "calendars", "agenda_days", "agenda_hide",
+  "tariff_entity", "room_energy_entity", "devices", "rooms", "people", "calendars", "agenda_days", "agenda_hide",
   "agenda_mode", "todo_lists", "layout", "clock_style", "sensors", "radar", "daily_entity",
   "forecast_rooms", "people_only_home", "agenda_show"];
 const MAX_PAGES = 3;
@@ -509,7 +541,8 @@ const MAX_PAGES = 3;
 const BLOCKS = { clock: "Relógio", weather: "Clima", forecast: "Previsão (dias)", energy: "Energia",
                  rooms: "Em casa",
                  people: "Pessoas", agenda: "Agenda / Tarefas", sensors: "Sensores",
-                 radar: "Chuva (radar)", notices: "Avisos (faixa)" };
+                 radar: "Chuva (radar)", notices: "Avisos (faixa)",
+                 internet: "Internet" };
 const DEFAULT_LAYOUTS = {
   landscape: [["clock", "weather"], ["energy", "rooms", "people"], ["agenda"]],
   portrait: [["clock"], ["weather"], ["energy"], ["rooms", "people"], ["agenda"]],
@@ -782,6 +815,9 @@ function fillGlobal(cfg) {
   const na = cfg.net_alert || {};
   $("#net_entity").value = na.entity || "";
   $("#net_text").value = na.text && na.text !== "SEM INTERNET" ? na.text : "";
+  const ni = cfg.internet || {};
+  $("#inet_entity").value = ni.entity || "";
+  $("#inet_ping").value = ni.ping || "";
   infoRows(cfg.info_items || []);
 }
 
@@ -789,6 +825,7 @@ function readGlobal() {
   const g = {};
   $$("[data-key]").filter(i => !isPageKey(i.dataset.key)).forEach(i => g[i.dataset.key] = val(i));
   g.net_alert = { entity: $("#net_entity").value.trim(), text: $("#net_text").value.trim() };
+  g.internet = { entity: $("#inet_entity").value.trim(), ping: $("#inet_ping").value.trim() };
   g.info_items = $$("#info_items .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
                                                          entity: $('[data-sf="entity"]', r).value.trim() }))
     .filter(x => x.entity);
@@ -843,9 +880,7 @@ $("#ag_mode").addEventListener("change", () => { toggleAgendaShow(); autoPreview
 
 function fillPage(p) {
   $$("[data-key]").filter(i => isPageKey(i.dataset.key)).forEach(i => setVal(i, p[i.dataset.key]));
-  slotRows($("#devices"), "Aparelho",
-    [["name", "Nome"], ["power", "Potência agora (W)", "sensor"], ["energy", "Consumo hoje (kWh)", "sensor"]],
-    p.devices || [], 6);
+  deviceRows(p.devices || [], (p.devices || []).length + 2);
   slotRows($("#rooms"), "Cômodo",
     [["name", "Nome"], ["temperature", "Temperatura", "sensor"], ["humidity", "Umidade (opcional)", "sensor"]],
     p.rooms || []);

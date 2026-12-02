@@ -175,7 +175,7 @@ def _draw_clock_strip(draw, box, now, warn, page):
     w, h = x1 - x0, y1 - y0
     cy = (y0 + y1) // 2
     hhmm = now.strftime("%H:%M")
-    tsize = max(16, min(30, h - 14))
+    tsize = max(16, min(30, round(h * 0.66)))      # 37 px de faixa → hora 24
     ft = font(tsize, "bold")
     tw = draw.textlength(hhmm, font=ft)
     draw.text((x1 - 18, cy), hhmm, font=ft, fill=TEXT, anchor="rm")
@@ -189,16 +189,16 @@ def _draw_clock_strip(draw, box, now, warn, page):
         draw.text((right, cy), wt, font=fw, fill=RED, anchor="rm")
         right -= ww + 14
     max_w = right - (x0 + 18)
-    dsize = max(14, min(22, h - 22))
+    dsize = max(15, min(22, round(h * 0.49)))      # 37 px de faixa → data 18
     chosen = None
     for txt in _long_dates(now):               # a forma mais longa que caiba com >= 17 px
-        for size in range(dsize, 16, -1):
+        for size in range(dsize, 14, -1):
             if draw.textlength(txt, font=font(size)) <= max_w:
                 chosen = (txt, size)
                 break
         if chosen:
             break
-    txt, size = chosen or (fit(draw, _long_dates(now)[-1], font(16), max_w), 16)
+    txt, size = chosen or (fit(draw, _long_dates(now)[-1], font(15), max_w), 15)
     draw.text((x0 + 18, cy), txt, font=font(size), fill=MUTED, anchor="lm")
 
 
@@ -306,7 +306,7 @@ def _watts(w):
     return f"{num(w / 1000, 1)} kW" if w >= 10000 else f"{num(w)} W"
 
 
-def draw_energy(draw, box, e):
+def draw_energy(draw, box, e, data=None):
     x0, y0, x1, y1 = box
     card(draw, *box)
     header(draw, x0 + 16, y0 + 14, ICON_FLASH, "ENERGIA")
@@ -318,12 +318,18 @@ def draw_energy(draw, box, e):
     draw.text((x1 - 16 - draw.textlength(tot, font=f_tot), y0 + 13), tot, font=f_tot, fill=color)
 
     f_name, f_w, f_kwh = font(17, "cond"), font(18, "bold"), font(14, "cond")
-    all_devs = e.get("devices", [])[:6]
-    rows = max(0, (y1 - y0 - 74) // 28)
-    # 4 a 6 aparelhos: duas colunas quando o cartão é largo (ex.: Energia sozinha na linha)
+    all_devs = e.get("devices", [])
+    rows = max(1, (y1 - y0 - 74) // 28)
+    # 4 ou mais aparelhos: duas colunas quando o cartão é largo (ex.: Energia sozinha na linha)
     cols = 2 if len(all_devs) > 3 and x1 - x0 >= 440 else 1
     rows = min(rows, 3) if cols == 2 else rows
-    devs = all_devs[:min(len(all_devs), rows * cols)]
+    per = rows * cols
+    # não cabem todos: revezam em páginas a cada `interval` (bolinhas no rodapé)
+    n_pages = max(1, -(-len(all_devs) // per))
+    k = int(time.time() // max(1, (data or {}).get("interval") or 5)) % n_pages
+    if data is not None:
+        data["_energy_pages"] = n_pages
+    devs = all_devs[k * per:(k + 1) * per]
     gap = 24
     col_w = (x1 - x0 - 32 - gap * (cols - 1)) // cols
     kwh_all = ["–" if d.get("kwh") is None else f"{num(d['kwh'], 2)} kWh" for d in devs]
@@ -348,13 +354,30 @@ def draw_energy(draw, box, e):
                       fill=MUTED)
             y += 28
 
+    # bolinhas de página no cabeçalho, entre o título e a potência total; se encostarem no
+    # título (cartão estreito), vão para o canto inferior direito, ao lado do rodapé
+    dots_right = x1 - 16 - draw.textlength(tot, font=f_tot) - 12
+    title_end = x0 + 16 + 26 + draw.textlength("ENERGIA", font=font(15, "bold"))
+    foot_w = x1 - x0 - 32
+    if n_pages > 1 and dots_right - ((n_pages - 1) * 16 + 10) < title_end + 8:
+        foot_w -= _dots(draw, (k, n_pages), x1 - 16, y1 - 18) + 10
+    else:
+        _dots(draw, (k, n_pages), dots_right, y0 + 23)
     parts = []
-    if e.get("kwh") is not None:
+    if e.get("room_kwh") is not None:           # "Quarto 3,1 · Casa 9,8 kWh"
+        parts.append(f"Quarto {num(e['room_kwh'], 1)}")
+        if e.get("kwh") is not None:
+            parts.append(f"Casa {num(e['kwh'], 1)} kWh")
+        else:
+            parts[-1] += " kWh"
+    elif e.get("kwh") is not None:
         parts.append(f"Casa hoje {num(e['kwh'], 1)} kWh")
     if e.get("cost") is not None:
         parts.append(f"R$ {num(e['cost'], 2)}")
+        if e.get("room_kwh") is not None and                 draw.textlength("  ·  ".join(parts), font=font(15, "cond")) > foot_w:
+            parts.pop()                          # apertado: sem o R$
     if parts:
-        line = fit(draw, "  ·  ".join(parts), font(15, "cond"), x1 - x0 - 32)
+        line = fit(draw, "  ·  ".join(parts), font(15, "cond"), foot_w)
         draw.text((x0 + 16, y1 - 26), line, font=font(15, "cond"), fill=DIM)
 
 
@@ -644,6 +667,118 @@ def draw_sensors(draw, box, items):
         draw.text((right - vw, y), val, font=f_val, fill=TEXT)
         draw.text((x, y + 2), fit(draw, it.get("name") or "", f_name, right - vw - 8 - x),
                   font=f_name, fill=MUTED)
+
+
+# ------------------------------------------------------------- internet
+ICON_WEB = 0xF059F          # web
+ICON_WEB_OFF = 0xF0A8E      # web-off
+# ping (ms) → (nota, cor); acima do último limite = Ruim
+PING_GRADES = ((30, "Ótima", GREEN), (70, "Boa", GREEN), (150, "Regular", AMBER))
+
+
+def ping_grade(ms):
+    """(nota, cor) do ping; None = sem leitura."""
+    if ms is None:
+        return "sem ping", DIM
+    for lim, txt, col in PING_GRADES:
+        if ms <= lim:
+            return txt, col
+    return "Ruim", RED
+
+
+def _ago(since, now):
+    """"3 d", "5 h", "12 min" desde `since`; "" se não souber."""
+    if not since:
+        return ""
+    s = max(0, int((now - since).total_seconds()))
+    if s >= 2 * 86400:
+        return f"{s // 86400} d"
+    if s >= 3600:
+        return f"{s // 3600} h"
+    return f"{max(1, s // 60)} min"
+
+
+def internet_view(net, now):
+    """O que o bloco Internet mostra: status, cor, detalhe, ping e nota."""
+    net = net or {}
+    online, ping = net.get("online"), net.get("ping")
+    ago = _ago(net.get("since"), now)
+    if online is False:
+        return {"status": "Sem internet", "color": RED, "icon": ICON_WEB_OFF,
+                "detail": f"fora há {ago}" if ago else "", "ping": None,
+                "grade": ("", DIM)}
+    grade = ping_grade(ping)
+    if online is None and ping is None:
+        return {"status": "Sem leitura", "color": DIM, "icon": ICON_WEB,
+                "detail": "" if net.get("configured") else "escolha a entidade no editor",
+                "ping": None, "grade": ("", DIM)}
+    color = grade[1] if ping is not None else GREEN
+    return {"status": "Online", "color": color, "icon": ICON_WEB,
+            "detail": f"estável há {ago}" if ago else "", "ping": ping, "grade": grade}
+
+
+def _ping_txt(ms):
+    return "–" if ms is None else num(ms, 0 if ms >= 10 else 1)
+
+
+def draw_internet(draw, box, net, now):
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    w, h = x1 - x0, y1 - y0
+    v = internet_view(net, now)
+    f_st, f_det = font(18, "bold"), font(15, "cond")
+    f_ping, f_ms, f_gr = font(20, "bold"), font(15, "cond"), font(16, "bold")
+    if h < 76:                                        # faixa fina: tudo numa linha
+        cy = y0 + h // 2
+        draw.text((x0 + 14, cy - 11), chr(v["icon"]), font=font(22, "icon"), fill=v["color"])
+        x = x0 + 44
+        right = x1 - 14
+        if v["ping"] is not None:                      # direita: "14 ms  Ótima"
+            gt, gc = v["grade"]
+            gw = draw.textlength(gt, font=f_gr)
+            draw.text((right - gw, cy - 10), gt, font=f_gr, fill=gc)
+            right -= gw + 12
+            mw = draw.textlength("ms", font=f_ms)
+            draw.text((right - mw, cy - 8), "ms", font=f_ms, fill=MUTED)
+            right -= mw + 4
+            pt = _ping_txt(v["ping"])
+            pw = draw.textlength(pt, font=f_ping)
+            draw.text((right - pw, cy - 12), pt, font=f_ping, fill=TEXT)
+            right -= pw + 8
+            lw = draw.textlength("ping", font=f_ms)
+            if right - lw - 16 > x + 120:
+                draw.text((right - lw, cy - 8), "ping", font=f_ms, fill=MUTED)
+                right -= lw + 16
+        st = fit(draw, v["status"], f_st, right - x)
+        draw.text((x, cy - 11), st, font=f_st, fill=TEXT if v["color"] != RED else RED)
+        x += draw.textlength(st, font=f_st) + 10
+        if v["detail"] and right - x > 60:
+            draw.text((x, cy - 8), fit(draw, v["detail"], f_det, right - x), font=f_det, fill=MUTED)
+        return
+    # cartão: cabeçalho, status grande, ping com nota
+    header(draw, x0 + 16, y0 + 14, ICON_WEB, "INTERNET")
+    top = y0 + 46
+    r = 7
+    draw.ellipse([x0 + 18, top + 8, x0 + 18 + 2 * r, top + 8 + 2 * r], fill=v["color"])
+    sz = _fit_size(draw, v["status"], "bold", 24, w - 60, 16)
+    draw.text((x0 + 42, top), v["status"], font=font(sz, "bold"),
+              fill=RED if v["color"] == RED else TEXT)
+    y = top + 34
+    if v["detail"]:
+        draw.text((x0 + 18, y), fit(draw, v["detail"], f_det, w - 34), font=f_det, fill=MUTED)
+        y += 24
+    if v["ping"] is not None and y + 30 <= y1 - 6:
+        pt = _ping_txt(v["ping"])
+        fp = font(26, "bold")
+        draw.text((x0 + 18, y + 2), "ping", font=f_ms, fill=MUTED)
+        px = x0 + 18 + draw.textlength("ping", font=f_ms) + 8
+        draw.text((px, y - 4), pt, font=fp, fill=TEXT)
+        px += draw.textlength(pt, font=fp) + 4
+        draw.text((px, y + 4), "ms", font=f_ms, fill=MUTED)
+        gt, gc = v["grade"]
+        gw = draw.textlength(gt, font=f_gr)
+        if px + 30 + gw <= x1 - 16:
+            draw.text((x1 - 16 - gw, y + 2), gt, font=f_gr, fill=gc)
 
 
 RAIN_BAR = (34, 78, 128)
@@ -1104,7 +1239,7 @@ def radar_tile(data, box, idx, now=None):
 
 # ------------------------------------------------------------------- layout
 BLOCK_TYPES = ("clock", "weather", "forecast", "energy", "rooms", "people", "agenda", "sensors",
-               "radar", "notices")
+               "radar", "notices", "internet")
 CLOCK_STYLES = ("big", "compact", "strip")
 MAX_PER_ROW = {False: 3, True: 2}          # paisagem / retrato
 MAX_ROWS = 8
@@ -1116,8 +1251,8 @@ WEIGHT = {"clock": 1.6, "forecast": 1.6}                   # relógio mais largo
 # altura preferida (paisagem, retrato); agenda/radar (ou sensores) crescem com o que sobrar
 PREF_H = {"weather": (120, 136), "energy": (158, 160), "rooms": (158, 140),
           "people": (158, 140), "agenda": (70, 70), "radar": (150, 200),
-          "forecast": (210, 250)}
-CLOCK_H = {"big": (156, 136), "compact": (104, 104), "strip": (46, 46)}
+          "forecast": (210, 200), "internet": (46, 46)}
+CLOCK_H = {"big": (156, 136), "compact": (104, 104), "strip": (37, 37)}
 
 
 def effective_rows(layout, portrait):
@@ -1153,6 +1288,10 @@ def _pref(block, w, portrait, data):
 def _widths(row, total_w):
     avail = total_w - M * (len(row) + 1)
     wts = [WEIGHT.get(b, 1.0) for b in row]
+    # Energia + Pessoas: Pessoas fica da largura do cartão Chuva (proporção Previsão + Chuva),
+    # com ou sem o mapa na tela, e a Energia ganha o resto
+    if sorted(row) == ["energy", "people"]:
+        wts = [WEIGHT["forecast"] if b == "energy" else 1.0 for b in row]
     ws = [int(avail * wt / sum(wts)) for wt in wts[:-1]]
     return ws + [avail - sum(ws)]
 
@@ -1212,13 +1351,15 @@ def _draw_block(d, block, box, data, now, extras, tile=None):
     elif block == "forecast":
         draw_forecast(d, box, data.get("forecast"), now)
     elif block == "energy":
-        draw_energy(d, box, data.get("energy") or {})
+        draw_energy(d, box, data.get("energy") or {}, data)
     elif block == "rooms":
         draw_rooms(d, box, data.get("rooms") or [])
     elif block == "people":
         draw_people(d, box, data.get("people") or [], data)
     elif block == "sensors":
         draw_sensors(d, box, data.get("sensors") or [])
+    elif block == "internet":
+        draw_internet(d, box, data.get("internet"), now)
     elif data.get("agenda_mode") == "todo":
         draw_todos(d, box, data.get("todos") or [], now)
     else:
@@ -1349,6 +1490,13 @@ if __name__ == "__main__":
                               "days": [{"date": today + timedelta(days=k), "condition": c, "high": a,
                                         "low": b, "mm": m, "prob": pr}
                                        for k, (c, a, b, m, pr) in enumerate(rows_)]}
+        sd["internet"] = {"online": True, "ping": 14.2, "configured": True,
+                          "since": sd["now"] - timedelta(days=3, hours=2)}
+        if "--offline" in args:
+            sd["internet"] = {"online": False, "ping": None, "configured": True,
+                              "since": sd["now"] - timedelta(minutes=7)}
+        if "--ping" in args:
+            sd["internet"]["ping"] = float(args[args.index("--ping") + 1])
         if "--warn" in args:
             sd["warning"] = "sem conexão com o HA"
         img = render(sd, portrait="--portrait" in sys.argv)
