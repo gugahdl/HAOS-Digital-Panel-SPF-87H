@@ -591,6 +591,9 @@ BINARY_PT = {   # binary_sensor: device_class → (ligado, desligado)
 }
 
 
+PRESSURE_CLASSES = ("pressure", "atmospheric_pressure")
+
+
 def sensor_text(it):
     """(valor, unidade) para mostrar um estado qualquer do HA."""
     st = it.get("state")
@@ -611,6 +614,8 @@ def sensor_text(it):
         v = float(st)
     except (TypeError, ValueError):
         return STATE_PT.get(st, st), ""
+    if it.get("device_class") in PRESSURE_CLASSES and abs(v) >= 100:
+        return f"{v:.0f}", it.get("unit") or ""         # 1007 hPa (sem o ponto de milhar)
     if v.is_integer() or abs(v) >= 100:
         dec = 0
     else:
@@ -1160,21 +1165,32 @@ def draw_banner(draw, box, b, now, more=0):
                                    fill=ink if on else color)
 
 
-def _info_chip(draw, it, compact=False):
-    """(largura, desenhar(x, cy)) de um item parado da faixa: ícone, nome e valor."""
+# tendência da última hora (ex.: pressão): seta e cor
+TREND_ICONS = {"up": (0xF0737, GREEN), "down": (0xF072E, AMBER), "flat": (0xF19B0, DIM)}
+
+
+def _info_chip(draw, it, compact=False, names=True):
+    """(largura, desenhar(x, cy)) de um item parado da faixa: ícone, nome, valor e, se houver,
+    a seta de tendência da última hora. names=False: só ícone e valor (para caber tudo)."""
     val, unit = sensor_text(it)
     c = 1 if compact else 0
     fi, fn, fv, fu = font(19 - c, "icon"), font(16 - c, "cond"), font(18 - c, "bold"), font(14, "cond")
-    name = it.get("name") or ""
-    parts = [(chr(it.get("icon_code") or ICON_INFO), fi, ACCENT, 6 - c),
-             (name, fn, MUTED, 6 - c), (val, fv, TEXT, 3), (unit, fu, MUTED, 0)]
+    name = (it.get("name") or "") if names else ""
+    # (texto, fonte, cor, espaço depois, deslocamento vertical)
+    parts = [(chr(it.get("icon_code") or ICON_INFO), fi, ACCENT, 6 - c, 1),
+             (name, fn, MUTED, 6 - c, 0), (val, fv, TEXT, 3, 0), (unit, fu, MUTED, 0, 0)]
     parts = [p for p in parts if p[0]]
-    parts[-1] = parts[-1][:3] + (0,)
-    w = sum(draw.textlength(t, font=f) + gap for t, f, _, gap in parts)
+    tr = TREND_ICONS.get(it.get("trend"))
+    if tr and it.get("state") is not None:
+        parts.append((chr(tr[0]), font(17 - c, "icon"), tr[1], 0, 1))
+        parts[-2] = parts[-2][:3] + (2,) + parts[-2][4:]
+    else:
+        parts[-1] = parts[-1][:3] + (0,) + parts[-1][4:]
+    w = sum(draw.textlength(t, font=f) + gap for t, f, _, gap, _ in parts)
 
     def paint(x, cy):
-        for t, f, c, gap in parts:
-            draw.text((x, cy + (1 if f is fi else 0)), t, font=f, fill=c, anchor="lm")
+        for t, f, c, gap, dy in parts:
+            draw.text((x, cy + dy), t, font=f, fill=c, anchor="lm")
             x += draw.textlength(t, font=f) + gap
     return w, paint
 
@@ -1191,13 +1207,15 @@ def draw_info(draw, box, items, data):
         draw.text((x0 + 44, cy), "Sem avisos", font=font(17, "cond"), fill=MUTED, anchor="lm")
         return
     left, right = x0 + 14, x1 - 14
-    for compact, GAP in ((False, 22), (True, 16)):        # tenta caber tudo, apertando um pouco
-        chips = [_info_chip(draw, it, compact) for it in items]
+    # tenta caber tudo numa página: apertando um pouco e, por último, sem os nomes (só ícones)
+    for compact, GAP, names in ((False, 22, True), (True, 16, True), (False, 22, False)):
+        chips = [_info_chip(draw, it, compact, names) for it in items]
         if sum(c[0] for c in chips) + GAP * (len(chips) - 1) <= right - left:
             break
     if sum(c[0] for c in chips) + GAP * (len(chips) - 1) <= right - left:
         pages = [chips]                                   # tudo cabe: uma página só
-    else:
+    else:                                                 # revezam, com os nomes
+        chips, GAP = [_info_chip(draw, it, True) for it in items], 16
         pages, cur, used = [], [], 0
         for c in chips:
             need = c[0] + (GAP if cur else 0)

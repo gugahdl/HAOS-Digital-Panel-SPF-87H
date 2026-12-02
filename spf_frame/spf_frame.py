@@ -655,6 +655,19 @@ class HA:
     def hourly_forecast(self, entity_id):
         return self.daily_forecast(entity_id, "hourly")
 
+    def history(self, entity_id, start):
+        """[(datetime UTC, estado)] de `start` até agora (o 1º é o estado que valia em `start`)."""
+        q = urllib.parse.urlencode({"filter_entity_id": entity_id, "minimal_response": "",
+                                    "no_attributes": ""})
+        res = self._req(f"/history/period/{urllib.parse.quote(start.isoformat())}?{q}")
+        out = []
+        for st in (res[0] if res else []):
+            try:
+                out.append((datetime.fromisoformat(st["last_changed"]), st["state"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
+
 
 class StateCache:
     """Estados empurrados pelo websocket; o que faltar (ou estiver velho) vai pela API REST.
@@ -697,6 +710,9 @@ class StateCache:
 
     def hourly_forecast(self, *a):
         return self.ha.hourly_forecast(*a)
+
+    def history(self, *a):
+        return self.ha.history(*a)
 
     def todo_items(self, *a):
         return self.ha.todo_items(*a)
@@ -1150,6 +1166,8 @@ class Collector:
                 it["icon_code"] = mdi_code(INFO_ICONS.get(it["entity"])) or mdi_code(
                     it.get("icon")) or mdi_code(INFO_ICONS.get(it.get("device_class"))
                                                 or INFO_ICONS.get(it["domain"]))
+                if it.get("device_class") in render.PRESSURE_CLASSES:
+                    it["trend"] = self._trend(it)
         if "radar" in blocks:
             cfg = self._radar_cfg(o)
             data["radar"] = {"cfg": cfg, "idx": None, "error": RADAR.error or (
@@ -1186,6 +1204,42 @@ class Collector:
                 self._refresh_todos(o)
             data["todos"] = self.todos
         return data
+
+    TREND_EVERY = 300              # histórico da última hora (setas de tendência): a cada 5 min
+    # variação mínima em 1 h para a seta subir/descer (abaixo disso: estável)
+    TREND_MIN = {"hpa": 0.3, "mbar": 0.3, "kpa": 0.03, "pa": 30, "inhg": 0.01, "mmhg": 0.2,
+                 "psi": 0.005}
+
+    def _trend(self, it):
+        """"up" / "down" / "flat" comparando o valor de agora com o de 1 h atrás (histórico do
+        HA, relido a cada 5 min); None sem dados suficientes."""
+        try:
+            cur = float(it.get("state"))
+        except (TypeError, ValueError):
+            return None
+        ent, t = it["entity"], time.monotonic()
+        cache = self.__dict__.setdefault("_hist", {})
+        at, series = cache.get(ent, (0, None))
+        if not at or t - at > self.TREND_EVERY:
+            try:
+                start = datetime.now().astimezone() - timedelta(minutes=70)
+                series = [(ts, float(s)) for ts, s in self.ha.history(ent, start)
+                          if s not in ("unknown", "unavailable", "")]
+            except Exception as e:  # noqa: BLE001
+                if series is None:
+                    log(f"Histórico de {ent} indisponível: {e!r}")
+            cache[ent] = (t, series)
+        if not series:
+            return None
+        ago = datetime.now().astimezone() - timedelta(hours=1)
+        old = [v for ts, v in series if ts <= ago]
+        if not old:                    # histórico começa depois de 1 h atrás (sensor novo)
+            if series[0][0] > ago + timedelta(minutes=20):
+                return None
+            old = [series[0][1]]
+        delta = cur - old[-1]
+        lim = self.TREND_MIN.get(str(it.get("unit") or "").lower(), 0.3)
+        return "up" if delta >= lim else "down" if delta <= -lim else "flat"
 
     FC_HOURLY_EVERY = 900          # previsão por hora: relê a cada 15 min
 

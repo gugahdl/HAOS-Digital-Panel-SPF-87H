@@ -1,5 +1,14 @@
 # Mudanças
 
+## 0.21.0 — 02/12/2026
+
+- **Pressão com setinha de tendência:** um sensor de pressão na faixa de informações (bloco Avisos)
+  mostra o valor sem o ponto de milhar (1007 hPa) e uma seta: **↑ verde** se subiu, **↓ amarela** se
+  caiu e **→** se ficou estável na última hora. A conta usa o histórico do HA (valor de agora contra
+  o de 1 h atrás, relido a cada 5 min); "estável" é menos de 0,3 hPa de diferença.
+- **Faixa de informações cabe numa linha só:** se os itens não couberem nem com a letra menor, a
+  faixa esconde os nomes e deixa só ícone e valor, antes de partir para o revezamento.
+
 ## 0.20.0 — 02/12/2026
 
 - **Tarefas e calendário revezando no mesmo bloco:** o bloco de baixo ganhou a opção "Tarefas e
