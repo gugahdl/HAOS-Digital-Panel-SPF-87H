@@ -1518,9 +1518,9 @@ def blocks_in(layout, portrait):
 def _draw_block(d, block, box, data, now, extras, tile=None):
     vv = data.get("verse") or {}
     if block == (vv.get("with") or "energy") and vv.get("text"):
-        which, pager = verse_view(data)
+        which, pager, part = verse_view(data)
         if which == "verse":
-            draw_verse(d, box, vv, pager)
+            draw_verse(d, box, vv, pager, part)
             return
     if block == "notices":
         draw_notices(d, box, data, now)
@@ -1557,14 +1557,18 @@ ICON_BOOK = 0xF05DA      # book-open-page-variant
 
 
 def verse_view(data, t=None):
-    """Versículo do dia revezando com outro bloco: ("verse"|"other", bolinhas) ou (None, None).
-    Ciclo de other_s + show_s segundos alinhado ao relógio: primeiro o bloco, depois o versículo."""
+    """Versículo do dia revezando com outro bloco: ("verse"|"other", bolinhas, metade) ou
+    (None, None, 0). Ciclo de other_s + show_s segundos alinhado ao relógio: primeiro o bloco,
+    depois o versículo. `metade` (0/1) diz em qual metade do tempo do versículo estamos: o
+    versículo grande vira página no meio."""
     v = data.get("verse")
     if not v or not v.get("text"):
-        return None, None
+        return None, None, 0
     a, b = max(2, int(v.get("other_s") or 10)), max(2, int(v.get("show_s") or 20))
     ph = (time.time() if t is None else t) % (a + b)
-    return ("other", (0, 2)) if ph < a else ("verse", (1, 2))
+    if ph < a:
+        return "other", (0, 2), 0
+    return "verse", (1, 2), 0 if ph - a < b / 2 else 1
 
 
 def _wrap(draw, text, fnt, max_w):
@@ -1581,33 +1585,52 @@ def _wrap(draw, text, fnt, max_w):
     return lines
 
 
-def draw_verse(draw, box, v, pager=None):
-    """Cartão "Versículo do dia": texto que encolhe até caber e a referência embaixo."""
+def draw_verse(draw, box, v, pager=None, part=0):
+    """Cartão "Versículo do dia": texto que encolhe até caber e a referência embaixo. Se nem com
+    letra 16 couber, divide em 2 páginas (metade do tempo cada), com "…" ligando as duas."""
     x0, y0, x1, y1 = box
     card(draw, *box)
-    w, h = x1 - x0, y1 - y0
+    w = x1 - x0
     text = (v.get("text") or "").strip()
-    text = text[:1].upper() + text[1:]
+    text = f"“{text[:1].upper() + text[1:]}”"
     ref = v.get("ref") or ""
     f_ref = font(15, "bold")
     bottom = y1 - 34
-    # com cabeçalho enquanto a letra fica >= 16; texto longo: sem cabeçalho, letra maior
-    plans = [(True, s) for s in (22, 20, 19, 18, 17, 16)] + [(False, s) for s in (18, 17, 16, 15, 14, 13)]
-    for with_header, size in plans:
+
+    def layout(with_header, size):
         top = y0 + (44 if with_header else 12)
         fnt = font(size, "cond" if size < 18 else "regular")
         lh = int(size * 1.28)
-        lines = _wrap(draw, f"“{text}”", fnt, w - 32)
-        if len(lines) * lh <= bottom - top:
+        return top, fnt, lh, _wrap(draw, text, fnt, w - 32), max(1, (bottom - top) // lh)
+
+    pages, page_txt = None, ""
+    # 1 página: com cabeçalho enquanto a letra fica >= 16; depois sem cabeçalho
+    for with_header, size in [(True, s) for s in (22, 20, 19, 18, 17, 16)] + [(False, s) for s in (18, 17, 16)]:
+        top, fnt, lh, lines, cap = layout(with_header, size)
+        if len(lines) <= cap:
+            pages = [lines]
             break
-    else:                                   # não coube nem pequeno: corta com reticências
-        lines = lines[:max(1, (bottom - top) // lh)]
-        lines[-1] = fit(draw, lines[-1] + "…", fnt, w - 32)
+    if pages is None:                       # 2 páginas, sem cabeçalho, letra o maior possível
+        for size in (18, 17, 16, 15, 14):
+            with_header = False
+            top, fnt, lh, lines, cap = layout(False, size)
+            if len(lines) <= 2 * cap:
+                break
+        half = min(cap, (len(lines) + 1) // 2)
+        p1 = lines[:half]
+        p2 = _wrap(draw, "… " + " ".join(lines[half:]), fnt, w - 32)   # "…" no começo: re-quebra
+        if len(p2) > cap:                   # nem em 2 páginas: corta o fim com reticências
+            p2 = p2[:cap]
+            p2[-1] = fit(draw, p2[-1] + "…", fnt, w - 32)
+        p1[-1] = fit(draw, p1[-1] + " …", fnt, w - 32)
+        pages = [p1, p2]
+        page_txt = f"{min(part, 1) + 1}/2"
+    lines = pages[min(part, len(pages) - 1)]
     if with_header:
         header(draw, x0 + 16, y0 + 14, ICON_BOOK, "VERSÍCULO DO DIA")
     if pager:
         _dots(draw, pager, x1 - 16, y0 + 23) if with_header else _dots(draw, pager, x0 + 72, y1 - 20)
-    y = top + max(0, (bottom - top - len(lines) * lh) // 2)
+    y = top + (max(0, (bottom - top - len(lines) * lh) // 2) if len(pages) == 1 else 0)
     for ln in lines:
         draw.text((x0 + 16, y), ln, font=fnt, fill=TEXT)
         y += lh
@@ -1615,6 +1638,9 @@ def draw_verse(draw, box, v, pager=None):
         draw.text((x0 + 16, y1 - 30), chr(ICON_BOOK), font=font(18, "icon"), fill=ACCENT)
     rw = draw.textlength(ref, font=f_ref)
     draw.text((x1 - 16 - rw, y1 - 28), ref, font=f_ref, fill=ACCENT)
+    if page_txt:
+        f_pg = font(13)
+        draw.text((x0 + 80, y1 - 27), page_txt, font=f_pg, fill=MUTED)   # logo depois das bolinhas
 
 
 def agenda_view(data, t=None):

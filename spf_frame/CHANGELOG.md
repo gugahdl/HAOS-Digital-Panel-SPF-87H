@@ -1,5 +1,12 @@
 # Mudanças
 
+## 0.24.1 — 03/12/2026
+
+- **Versículo grande vira página:** se não couber com letra legível (16 ou mais), o texto se divide
+  em 2 partes, cada uma na metade do tempo do versículo (padrão: 10 s + 10 s). A 1ª termina com
+  "…", a 2ª começa com "…" e aparece "1/2" ou "2/2" ao lado das bolinhas. Rolagem não: cada
+  mudança na tela é uma imagem inteira pelo USB.
+
 ## 0.24.0 — 03/12/2026
 
 - **Previsão de cara nova:** o "agora" grande de cima virou uma coluna estreita à esquerda com

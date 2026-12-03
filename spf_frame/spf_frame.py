@@ -1609,7 +1609,8 @@ class Dashboard(threading.Thread):
             if vc:                                     # próxima troca bloco ↔ versículo
                 a, b = vc
                 ph = time.time() % (a + b)
-                nxt = min(nxt, (a - ph if ph < a else a + b - ph) + 0.05)
+                nxt_ph = next(x for x in (a, a + b / 2, a + b) if x > ph)   # meio = troca de página
+                nxt = min(nxt, nxt_ph - ph + 0.05)
             for a in getattr(self, "_fc_alts", ()):     # Previsão: dias ↔ 24 h, temp ↔ umidade
                 nxt = min(nxt, a - (time.time() % a) + 0.05)
             if getattr(self, "_blink", False):
