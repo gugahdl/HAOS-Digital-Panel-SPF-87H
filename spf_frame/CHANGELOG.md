@@ -1,5 +1,35 @@
 # Mudanças
 
+## 0.22.0 — 02/12/2026
+
+- **Internet: caminho da conexão.** Embaixo do status aparecem os trechos de casa (ex.: Switch →
+  Deco → Internet), cada um com o seu ping. O trecho fica vermelho só quando o aparelho não
+  responde (ms alto num switch é o processador de gerenciamento dele, não atraso). Quando a
+  internet cai, o painel diz se a falha é em casa ("falha em casa: Deco") ou na operadora.
+- **Internet: velocidade do último teste.** Linha com ↓ download e ↑ upload (ex.: do Speedtest) e
+  há quanto tempo o teste rodou. O painel só lê o resultado; some enquanto a internet está fora.
+- O ping de cima é o tempo total (o caminho até a internet já passa pelos trechos de casa).
+- A faixa cresce sozinha: 1 linha (só status), 2 ou 3 linhas conforme o que estiver configurado.
+
+## 0.21.0 — 02/12/2026
+
+- **Pressão com setinha de tendência:** um sensor de pressão na faixa de informações (bloco Avisos)
+  mostra o valor sem o ponto de milhar (1007 hPa) e uma seta: **↑ verde** se subiu, **↓ amarela** se
+  caiu e **→** se ficou estável na última hora. A conta usa o histórico do HA (valor de agora contra
+  o de 1 h atrás, relido a cada 5 min); "estável" é menos de 0,3 hPa de diferença.
+- **Faixa de informações cabe numa linha só:** se os itens não couberem nem com a letra menor, a
+  faixa esconde os nomes e deixa só ícone e valor, antes de partir para o revezamento.
+
+## 0.20.0 — 02/12/2026
+
+- **Tarefas e calendário revezando no mesmo bloco:** o bloco de baixo ganhou a opção "Tarefas e
+  calendário, revezando". Ele mostra as tarefas e depois a agenda, trocando a cada 15 s (dá para
+  mudar no editor), com duas bolinhas no canto. Se um dos dois estiver vazio, fica só o outro.
+- **As tarefas não trocam mais de lista sozinhas:** quando uma lista sai do ar por um tempo
+  (o iCloud às vezes fica minutos sem responder), o painel continua mostrando os últimos itens
+  dela em vez de mostrar só as outras listas. Os itens ficam guardados, então valem também
+  depois de reiniciar o add-on.
+
 ## 0.19.0 — 02/12/2026
 
 - **Bloco novo: Internet.** Mostra se a internet está online (e há quanto tempo está estável) ou

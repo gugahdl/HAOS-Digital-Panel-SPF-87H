@@ -216,6 +216,7 @@
       <select data-key="agenda_mode" id="agenda_mode">
         <option value="calendar">Calendário (próximos eventos)</option>
         <option value="todo">Lista de tarefas (pendentes)</option>
+        <option value="both">Tarefas e calendário, revezando</option>
       </select></label>
     <div id="cal_box">
       <div class="checks" id="calendars"></div>
@@ -229,7 +230,12 @@
     <div class="grid3" style="margin-top:12px">
       <label class="f"><span>Dias à frente</span>
         <input type="number" min="1" max="31" data-key="agenda_days"></label>
+      <label class="f" id="alt_box"><span>Revezar a cada (s)</span>
+        <input type="number" min="5" max="600" data-key="agenda_alt"></label>
     </div>
+    <p class="hint" id="alt_hint">Revezando: o bloco mostra as tarefas e depois a agenda, com duas
+      bolinhas no canto. Se um dos dois estiver vazio, fica só o outro. Se uma lista ficar fora do
+      ar (ex.: iCloud), os últimos itens dela continuam na tela.</p>
     <label class="f"><span>Esconder eventos/tarefas que contêm (um por linha)</span>
       <textarea id="agenda_hide" placeholder="ex.: Orar pela"></textarea></label>
     <label class="f"><span>Quando aparece</span>
@@ -258,12 +264,29 @@
       <label class="f"><span>Online/offline (vazio = a mesma da queda de rede)</span>
         <input type="text" id="inet_entity" data-dom="any" placeholder="binary_sensor.internet">
         <div class="ent-info"></div></label>
-      <label class="f"><span>Ping (sensor em ms ou binary_sensor do Ping)</span>
-        <input type="text" id="inet_ping" data-dom="any" placeholder="binary_sensor.ping_cloudflare">
+      <label class="f"><span>Ping da internet = tempo total (sensor em ms)</span>
+        <input type="text" id="inet_ping" data-dom="any" placeholder="sensor.1_1_1_1_round_trip_time_average">
         <div class="ent-info"></div></label>
     </div>
-    <p class="hint">A integração <b>Ping (ICMP)</b> do HA cria o binary_sensor e, desativado por padrão,
-      o sensor "Tempo de ida e volta médio". Qualquer um dos dois serve aqui.</p>
+    <p class="hint">Use o sensor "Tempo de ida e volta médio" da integração <b>Ping (ICMP)</b>. Ele já
+      é o tempo total: o caminho até a internet passa pelos trechos de casa.</p>
+    <h3 class="sub">Caminho da conexão (até 3 trechos de casa, na ordem)</h3>
+    <div id="inet_hops"></div>
+    <p class="hint">Cada trecho é o ping de um aparelho da rede (switch, roteador). Ele fica vermelho só
+      quando o aparelho <b>não responde</b>; ms alto num switch costuma ser só o processador de
+      gerenciamento dele respondendo devagar. Na queda, o painel diz se a falha é em casa ou na
+      operadora.</p>
+    <h3 class="sub">Velocidade (último teste)</h3>
+    <div class="grid3">
+      <label class="f"><span>Download</span>
+        <input type="text" id="inet_down" data-dom="any" placeholder="sensor.speedtest_download">
+        <div class="ent-info"></div></label>
+      <label class="f"><span>Upload</span>
+        <input type="text" id="inet_up" data-dom="any" placeholder="sensor.speedtest_upload">
+        <div class="ent-info"></div></label>
+    </div>
+    <p class="hint">O painel só lê o resultado; quem roda o teste é a integração (ex.: Speedtest).
+      Some da tela enquanto a internet está fora.</p>
   </section>
 
   <section class="card">
@@ -274,6 +297,8 @@
       só aparece durante o aviso.</p>
     <h3 class="sub">Informações paradas (até 6)</h3>
     <div id="info_items"></div>
+    <p class="hint">Sensor de pressão ganha uma setinha: ↑ subiu, ↓ caiu ou → estável na última hora
+      (histórico do HA). Se nem tudo couber numa linha, a faixa mostra só os ícones.</p>
     <h3 class="sub">Queda de rede</h3>
     <div class="grid3">
       <label class="f"><span>Entidade que indica a rede (vazio = desligado)</span>
@@ -533,7 +558,7 @@ function fillDatalists() {
 // ---- páginas: chaves que cada página pode ter diferentes (igual ao PAGE_KEYS do add-on)
 const PAGE_KEYS = ["weather_entity", "forecast_entity", "power_entity", "energy_today_entity",
   "tariff_entity", "room_energy_entity", "devices", "rooms", "people", "calendars", "agenda_days", "agenda_hide",
-  "agenda_mode", "todo_lists", "layout", "clock_style", "sensors", "radar", "daily_entity",
+  "agenda_mode", "agenda_alt", "todo_lists", "layout", "clock_style", "sensors", "radar", "daily_entity",
   "forecast_rooms", "people_only_home", "agenda_show"];
 const MAX_PAGES = 3;
 
@@ -818,6 +843,9 @@ function fillGlobal(cfg) {
   const ni = cfg.internet || {};
   $("#inet_entity").value = ni.entity || "";
   $("#inet_ping").value = ni.ping || "";
+  $("#inet_down").value = ni.download || "";
+  $("#inet_up").value = ni.upload || "";
+  hopRows(ni.hops || []);
   infoRows(cfg.info_items || []);
 }
 
@@ -825,7 +853,11 @@ function readGlobal() {
   const g = {};
   $$("[data-key]").filter(i => !isPageKey(i.dataset.key)).forEach(i => g[i.dataset.key] = val(i));
   g.net_alert = { entity: $("#net_entity").value.trim(), text: $("#net_text").value.trim() };
-  g.internet = { entity: $("#inet_entity").value.trim(), ping: $("#inet_ping").value.trim() };
+  g.internet = { entity: $("#inet_entity").value.trim(), ping: $("#inet_ping").value.trim(),
+                 download: $("#inet_down").value.trim(), upload: $("#inet_up").value.trim(),
+                 hops: $$("#inet_hops .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
+                                                            entity: $('[data-sf="entity"]', r).value.trim() }))
+                   .filter(x => x.entity) };
   g.info_items = $$("#info_items .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
                                                          entity: $('[data-sf="entity"]', r).value.trim() }))
     .filter(x => x.entity);
@@ -833,6 +865,21 @@ function readGlobal() {
 }
 
 const MAX_INFO = 6;
+function hopRows(list) {
+  const box = $("#inet_hops");
+  box.innerHTML = "";
+  for (let i = 0; i < 3; i++) {
+    const v = list[i] || {};
+    const r = document.createElement("div");
+    r.className = "sens-row";
+    r.innerHTML = `<input type="text" data-sf="name" placeholder="Trecho ${i + 1} (ex.: Switch, Roteador)">
+      <div><input type="text" data-sf="entity" data-dom="any" placeholder="sensor.192_168_0_1_round_trip_time_average"><div class="ent-info"></div></div>`;
+    $('[data-sf="name"]', r).value = v.name || "";
+    $('[data-sf="entity"]', r).value = v.entity || "";
+    box.append(r);
+  }
+}
+
 function infoRows(list) {
   const box = $("#info_items");
   box.innerHTML = "";
@@ -973,9 +1020,11 @@ function read() {
 }
 
 function toggleAgenda() {
-  const todo = $("#agenda_mode").value === "todo";
-  $("#cal_box").style.display = todo ? "none" : "";
-  $("#todo_box").style.display = todo ? "" : "none";
+  const m = $("#agenda_mode").value;
+  $("#cal_box").style.display = m === "todo" ? "none" : "";
+  $("#todo_box").style.display = m === "calendar" ? "none" : "";
+  $("#alt_box").style.display = m === "both" ? "" : "none";
+  $("#alt_hint").style.display = m === "both" ? "" : "none";
 }
 $("#agenda_mode").addEventListener("change", toggleAgenda);
 

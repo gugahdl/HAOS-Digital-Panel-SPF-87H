@@ -35,6 +35,8 @@ import render
 
 OPTIONS_FILE = "/data/options.json"
 LAYOUT_FILE = "/data/layout.json"
+TODO_CACHE_FILE = "/data/todo_cache.json"   # últimos itens de cada lista (se ela cair, continuam na tela)
+AGENDA_MODES = ("calendar", "todo", "both")
 EDITOR_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "editor.html")
 API = "http://supervisor/core/api"
 WS_URL = "ws://supervisor/core/websocket"
@@ -64,7 +66,8 @@ DEFAULTS = {
     "brightness_entity": "input_number.painel_quarto_brilho",
     "screen_entity": "input_boolean.painel_quarto_tela",
     "orientation": "landscape",
-    "agenda_mode": "calendar",     # "calendar" ou "todo" (bloco de baixo)
+    "agenda_mode": "calendar",     # "calendar" | "todo" | "both" (os dois revezando no bloco)
+    "agenda_alt": 15,              # modo "both": segundos de cada um (tarefas ↔ agenda)
     "todo_lists": [],              # vazio = todas as todo.* com itens
     "layout": [],                  # linhas de blocos; vazio = padrão da orientação
     "clock_style": "big",          # "big" | "compact" | "strip" (faixa fina)
@@ -92,7 +95,10 @@ DEFAULT_NET_ALERT = {"entity": "", "text": "SEM INTERNET"}
 DEFAULTS["net_alert"] = dict(DEFAULT_NET_ALERT)
 # bloco Internet: `entity` = online/offline (vazio = a mesma da queda de rede);
 # `ping` = sensor em ms (ou o binary_sensor do Ping, que tem o atributo round_trip_time_avg)
-DEFAULT_INTERNET = {"entity": "", "ping": ""}
+# `hops` = trechos de casa no caminho (até 3, na ordem: ex. switch, roteador), cada um um sensor
+# de ping; `download`/`upload` = sensores do último teste de velocidade (ex.: Speedtest)
+DEFAULT_INTERNET = {"entity": "", "ping": "", "hops": [], "download": "", "upload": ""}
+MAX_HOPS = 3
 DEFAULTS["internet"] = dict(DEFAULT_INTERNET)
 # bloco Tarefas/Agenda: "always" | "entity" (só enquanto a entidade indica presença + hold_min)
 DEFAULT_AGENDA_SHOW = {"mode": "always", "entity": "", "hold_min": 10}
@@ -325,7 +331,8 @@ EDITABLE = tuple(DEFAULTS)
 PAGE_KEYS = ("weather_entity", "forecast_entity", "power_entity", "energy_today_entity",
              "tariff_entity", "room_energy_entity", "devices", "rooms", "people", "calendars",
              "agenda_days",
-             "agenda_hide", "agenda_mode", "todo_lists", "layout", "clock_style", "sensors",
+             "agenda_hide", "agenda_mode", "agenda_alt", "todo_lists", "layout", "clock_style",
+             "sensors",
              "radar", "daily_entity", "forecast_rooms", "people_only_home", "agenda_show")
 MAX_PAGES = 3
 DEFAULTS["extra_pages"] = []      # páginas 2 e 3 (a página 1 são as chaves do topo)
@@ -403,7 +410,7 @@ def normalize(raw, base):
             o[k] = [s(x) for x in raw[k] if s(x)]
     if raw.get("orientation") in ORIENTATIONS:
         o["orientation"] = raw["orientation"]
-    if raw.get("agenda_mode") in ("calendar", "todo"):
+    if raw.get("agenda_mode") in AGENDA_MODES:
         o["agenda_mode"] = raw["agenda_mode"]
     if "daily_entity" in raw:
         o["daily_entity"] = s(raw["daily_entity"])
@@ -417,7 +424,11 @@ def normalize(raw, base):
         na["text"] = na["text"] or DEFAULT_NET_ALERT["text"]
         o["net_alert"] = na
     if isinstance(raw.get("internet"), dict):
-        o["internet"] = {k: s(raw["internet"].get(k)) for k in DEFAULT_INTERNET}
+        ri = raw["internet"]
+        o["internet"] = {k: s(ri.get(k)) for k in ("entity", "ping", "download", "upload")}
+        o["internet"]["hops"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
+                                 for x in (ri.get("hops") or []) if isinstance(x, dict)
+                                 and "." in s(x.get("entity"))][:MAX_HOPS]
     if isinstance(raw.get("info_items"), list):
         o["info_items"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
                            for x in raw["info_items"]
@@ -449,7 +460,7 @@ def normalize(raw, base):
                         and "." in s(x.get("entity"))][:MAX_SENSORS]
     if isinstance(raw.get("radar"), dict):
         o["radar"] = _norm_radar(raw["radar"], o.get("radar") or DEFAULT_RADAR)
-    for k, lo, hi in (("agenda_days", 1, 31), ("interval", 2, 600)):
+    for k, lo, hi in (("agenda_days", 1, 31), ("interval", 2, 600), ("agenda_alt", 5, 600)):
         if k in raw:
             try:
                 o[k] = max(lo, min(hi, int(raw[k])))
@@ -651,6 +662,19 @@ class HA:
     def hourly_forecast(self, entity_id):
         return self.daily_forecast(entity_id, "hourly")
 
+    def history(self, entity_id, start):
+        """[(datetime UTC, estado)] de `start` até agora (o 1º é o estado que valia em `start`)."""
+        q = urllib.parse.urlencode({"filter_entity_id": entity_id, "minimal_response": "",
+                                    "no_attributes": ""})
+        res = self._req(f"/history/period/{urllib.parse.quote(start.isoformat())}?{q}")
+        out = []
+        for st in (res[0] if res else []):
+            try:
+                out.append((datetime.fromisoformat(st["last_changed"]), st["state"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        return out
+
 
 class StateCache:
     """Estados empurrados pelo websocket; o que faltar (ou estiver velho) vai pela API REST.
@@ -694,6 +718,9 @@ class StateCache:
     def hourly_forecast(self, *a):
         return self.ha.hourly_forecast(*a)
 
+    def history(self, *a):
+        return self.ha.history(*a)
+
     def todo_items(self, *a):
         return self.ha.todo_items(*a)
 
@@ -718,14 +745,16 @@ def watched_entities(o, people_ids, todo_ids=()):
             ids |= {r.get("temperature"), r.get("humidity")}
     if "people" in blocks:
         ids |= set(people_ids)
-    if "agenda" in blocks and o.get("agenda_mode") == "todo":
+    if "agenda" in blocks and o.get("agenda_mode") in ("todo", "both"):
         ids |= set(todo_ids)      # o estado de uma todo.* = nº de itens pendentes
     if "sensors" in blocks:
         ids |= {x.get("entity") for x in o.get("sensors") or []}
     if "notices" in blocks:
         ids |= {x.get("entity") for x in o.get("info_items") or []}
     if "internet" in blocks:
-        ids |= set(internet_entities(o))
+        net = o.get("internet") or {}
+        ids |= set(internet_entities(o)) | {net.get("download"), net.get("upload")}
+        ids |= {x.get("entity") for x in net.get("hops") or []}
     if "radar" in blocks:                 # regra de mostrar/esconder o bloco Chuva
         rd = o.get("radar") or {}
         if rd.get("show") == "auto":
@@ -856,6 +885,37 @@ def fnum(state):
         return None
 
 
+_TODO_CACHE = None
+_TODO_LOCK = threading.Lock()
+
+
+def todo_cache():
+    """Últimos itens de cada todo.* (por lista), guardados em /data: se a lista ficar
+    indisponível (iCloud fora do ar, HA reiniciando), a tela continua com eles."""
+    global _TODO_CACHE
+    with _TODO_LOCK:
+        if _TODO_CACHE is None:
+            try:
+                with open(TODO_CACHE_FILE, encoding="utf-8") as f:
+                    _TODO_CACHE = json.load(f)
+                if not isinstance(_TODO_CACHE, dict):
+                    _TODO_CACHE = {}
+            except (OSError, ValueError):
+                _TODO_CACHE = {}
+        return _TODO_CACHE
+
+
+def save_todo_cache():
+    with _TODO_LOCK:
+        try:
+            tmp = TODO_CACHE_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(_TODO_CACHE or {}, f, ensure_ascii=False)
+            os.replace(tmp, TODO_CACHE_FILE)
+        except OSError as e:
+            log(f"Não consegui guardar as tarefas: {e}")
+
+
 class Collector:
     """Junta os dados da tela. Agenda/pessoas e previsão ficam em cache."""
     SLOW_EVERY = 300
@@ -865,6 +925,7 @@ class Collector:
         self.ha = ha
         self.events, self.people_ids, self.forecast = [], [], None
         self.todo_ids, self.todos, self.todo_sig = [], [], None
+        self._stale = set()            # listas mostrando itens guardados (fora do ar)
         self.slow_at = self.forecast_at = 0.0
 
     def refresh(self, o, force=False):
@@ -893,10 +954,11 @@ class Collector:
     def _refresh_slow(self, o):
         now = datetime.now().astimezone()
         blocks = page_blocks(o)
-        todo_mode = o.get("agenda_mode") == "todo"
+        todo_mode = o.get("agenda_mode") in ("todo", "both")
+        cal_mode = o.get("agenda_mode") != "todo"
         agenda = "agenda" in blocks
         need_states = ((not o["people"] and "people" in blocks)
-                       or (agenda and not todo_mode and not o["calendars"])
+                       or (agenda and cal_mode and not o["calendars"])
                        or (agenda and todo_mode and not o.get("todo_lists")))
         states = self.ha.states() if need_states else []
         if "people" not in blocks:
@@ -910,14 +972,22 @@ class Collector:
         if not agenda:
             self.todo_ids, self.todos, self.todo_sig, self.events = [], [], None, []
             return
-        if todo_mode:
+        mode = o.get("agenda_mode")
+        if mode in ("todo", "both"):
+            # automático: listas com itens; uma lista que caiu (ex.: iCloud fora do ar) continua
+            # se tinha itens da última vez — senão a tela trocava de lista sozinha
+            cache = todo_cache()
             self.todo_ids = list(o.get("todo_lists") or sorted(
-                s["entity_id"] for s in states
-                if s["entity_id"].startswith("todo.") and s["state"] not in ("0", "unavailable")))
+                s["entity_id"] for s in states if s["entity_id"].startswith("todo.")
+                and (s["state"] not in ("0", "unavailable", "unknown")
+                     or (s["state"] in ("unavailable", "unknown")
+                         and (cache.get(s["entity_id"]) or {}).get("items")))))
             self._refresh_todos(o)
+        else:
+            self.todo_ids, self.todos, self.todo_sig = [], [], None
+        if mode == "todo":
             self.events = []
             return
-        self.todo_ids = []
         cals = o["calendars"] or sorted(s["entity_id"] for s in states
                                         if s["entity_id"].startswith("calendar."))
         hide = [h.lower() for h in o.get("agenda_hide", [])]
@@ -945,17 +1015,32 @@ class Collector:
 
     def _refresh_todos(self, o):
         hide = [h.lower() for h in o.get("agenda_hide", [])]
+        cache = todo_cache()
         items = []
         sig = []
+        dirty = False
         for tid in self.todo_ids:
             st = self.ha.state(tid)
-            sig.append((tid, st.get("state") if st else None))
-            name = (st or {}).get("attributes", {}).get("friendly_name", tid)
-            try:
-                raw = self.ha.todo_items(tid)
-            except Exception as e:  # noqa: BLE001
-                log(f"Tarefas {tid}: {e}")
-                continue
+            state = st.get("state") if st else None
+            sig.append((tid, state))
+            name = (st or {}).get("attributes", {}).get("friendly_name") or                 (cache.get(tid) or {}).get("name") or tid
+            raw = None
+            if state not in (None, "unavailable", "unknown"):
+                try:
+                    raw = self.ha.todo_items(tid)
+                except Exception as e:  # noqa: BLE001
+                    log(f"Tarefas {tid}: {e}")
+            if raw is None:            # lista fora do ar: usa os últimos itens conhecidos
+                raw = (cache.get(tid) or {}).get("items") or []
+                if raw and tid not in self._stale:
+                    log(f"Tarefas {tid} indisponível ({state}): mostrando os últimos {len(raw)} itens")
+                self._stale.add(tid)
+            else:
+                self._stale.discard(tid)
+                keep = [{"summary": it.get("summary"), "due": it.get("due")} for it in raw]
+                if (cache.get(tid) or {}).get("items") != keep or cache[tid].get("name") != name:
+                    cache[tid] = {"name": name, "items": keep}
+                    dirty = True
             for it in raw:
                 summary = (it.get("summary") or "").strip()
                 if not summary or any(h in summary.lower() for h in hide):
@@ -973,6 +1058,8 @@ class Collector:
                         pass
                 items.append({"summary": summary, "due": due_dt, "has_time": has_time,
                               "list": name})
+        if dirty:
+            save_todo_cache()
         # com prazo primeiro (mais próximo antes), depois sem prazo na ordem da lista
         items.sort(key=lambda x: (x["due"] is None, x["due"] or datetime.max))
         self.todos = items
@@ -1088,6 +1175,8 @@ class Collector:
                 it["icon_code"] = mdi_code(INFO_ICONS.get(it["entity"])) or mdi_code(
                     it.get("icon")) or mdi_code(INFO_ICONS.get(it.get("device_class"))
                                                 or INFO_ICONS.get(it["domain"]))
+                if it.get("device_class") in render.PRESSURE_CLASSES:
+                    it["trend"] = self._trend(it)
         if "radar" in blocks:
             cfg = self._radar_cfg(o)
             data["radar"] = {"cfg": cfg, "idx": None, "error": RADAR.error or (
@@ -1118,11 +1207,48 @@ class Collector:
                     data["layout"], str(o.get("orientation", "")).startswith("portrait"), "agenda")
         data["events"] = self.events
         data["agenda_mode"] = o.get("agenda_mode", "calendar")
-        if data["agenda_mode"] == "todo" and "agenda" in blocks:
+        data["agenda_alt"] = o.get("agenda_alt", 15)
+        if data["agenda_mode"] in ("todo", "both") and "agenda" in blocks:
             if self._todos_changed():          # alguém marcou/adicionou item
                 self._refresh_todos(o)
             data["todos"] = self.todos
         return data
+
+    TREND_EVERY = 300              # histórico da última hora (setas de tendência): a cada 5 min
+    # variação mínima em 1 h para a seta subir/descer (abaixo disso: estável)
+    TREND_MIN = {"hpa": 0.3, "mbar": 0.3, "kpa": 0.03, "pa": 30, "inhg": 0.01, "mmhg": 0.2,
+                 "psi": 0.005}
+
+    def _trend(self, it):
+        """"up" / "down" / "flat" comparando o valor de agora com o de 1 h atrás (histórico do
+        HA, relido a cada 5 min); None sem dados suficientes."""
+        try:
+            cur = float(it.get("state"))
+        except (TypeError, ValueError):
+            return None
+        ent, t = it["entity"], time.monotonic()
+        cache = self.__dict__.setdefault("_hist", {})
+        at, series = cache.get(ent, (0, None))
+        if not at or t - at > self.TREND_EVERY:
+            try:
+                start = datetime.now().astimezone() - timedelta(minutes=70)
+                series = [(ts, float(s)) for ts, s in self.ha.history(ent, start)
+                          if s not in ("unknown", "unavailable", "")]
+            except Exception as e:  # noqa: BLE001
+                if series is None:
+                    log(f"Histórico de {ent} indisponível: {e!r}")
+            cache[ent] = (t, series)
+        if not series:
+            return None
+        ago = datetime.now().astimezone() - timedelta(hours=1)
+        old = [v for ts, v in series if ts <= ago]
+        if not old:                    # histórico começa depois de 1 h atrás (sensor novo)
+            if series[0][0] > ago + timedelta(minutes=20):
+                return None
+            old = [series[0][1]]
+        delta = cur - old[-1]
+        lim = self.TREND_MIN.get(str(it.get("unit") or "").lower(), 0.3)
+        return "up" if delta >= lim else "down" if delta <= -lim else "flat"
 
     FC_HOURLY_EVERY = 900          # previsão por hora: relê a cada 15 min
 
@@ -1162,9 +1288,36 @@ class Collector:
         pst = st if ping_id == online_id else (self.ha.state(ping_id) if ping_id else None)
         if pst is not None and "entity_id" not in pst:
             pst = dict(pst, entity_id=ping_id)
+        net = o.get("internet") or {}
+        hops = []
+        for x in net.get("hops") or []:
+            hs = self.ha.state(x["entity"])
+            hv = str((hs or {}).get("state", "")).lower()
+            if hs is not None and "entity_id" not in hs:
+                hs = dict(hs, entity_id=x["entity"])
+            ms = ping_ms(hs)
+            ok = hv not in ("", "unknown", "unavailable", "off") and (
+                ms is not None or x["entity"].startswith("binary_sensor."))
+            name = (x.get("name") or ((hs or {}).get("attributes") or {}).get("friendly_name")
+                    or x["entity"])
+            hops.append({"name": name, "ms": ms, "ok": ok})
+        speed = None
+        if net.get("download") or net.get("upload"):
+            ds = self.ha.state(net["download"]) if net.get("download") else None
+            us = self.ha.state(net["upload"]) if net.get("upload") else None
+            ref = ds or us or {}
+            at = None
+            try:
+                at = datetime.fromisoformat(ref.get("last_updated") or ref["last_changed"])
+                at = at.astimezone().replace(tzinfo=None)
+            except (KeyError, TypeError, ValueError):
+                pass
+            speed = {"down": fnum(ds), "up": fnum(us), "up_missing": not net.get("upload"),
+                     "unit": (ref.get("attributes") or {}).get("unit_of_measurement") or "Mbit/s",
+                     "at": at}
         data["internet"] = {"online": online, "since": _changed_at(st) if online is not None else None,
                             "ping": ping_ms(pst) if online is not False else None,
-                            "configured": bool(online_id or ping_id)}
+                            "configured": bool(online_id or ping_id), "hops": hops, "speed": speed}
 
     def _net_alert(self, o, data):
         """Faixa piscando quando a entidade de rede indica queda (nada configurado = nunca)."""
@@ -1328,12 +1481,15 @@ class Dashboard(threading.Thread):
         return bri, on
 
     @staticmethod
-    def _next_boundary(interval, n_pages):
-        """Segundos até a próxima virada de minuto ou de página (o que vier antes)."""
+    def _next_boundary(interval, n_pages, alt=0):
+        """Segundos até a próxima virada de minuto, de página ou do revezamento
+        Tarefas ↔ Agenda (o que vier antes)."""
         t = time.time()
         nxt = 60 - (t % 60) + 0.2
         if n_pages > 1:
             nxt = min(nxt, interval - (t % interval) + 0.05)
+        if alt:
+            nxt = min(nxt, alt - (t % alt) + 0.05)
         return nxt
 
     def _wait(self, min_gap, started, n_pages):
@@ -1341,7 +1497,7 @@ class Dashboard(threading.Thread):
         sensor que mudou, nunca redesenha antes de `min_gap` s. Com o aviso de rede na tela,
         redesenha a cada virada de segundo (é o que faz a faixa piscar)."""
         def boundary():
-            nxt = self._next_boundary(min_gap, n_pages)
+            nxt = self._next_boundary(min_gap, n_pages, getattr(self, "_agenda_alt", 0))
             if getattr(self, "_blink", False):
                 nxt = min(nxt, 1 - (time.time() % 1) + 0.02)
             return nxt
@@ -1413,6 +1569,11 @@ class Dashboard(threading.Thread):
                           data.get("_energy_pages") or 1) > 1
             # faixa de aviso piscando (rede/aviso temporário): redesenha a cada segundo
             self._blink = bool(data.get("net_alert") or data.get("notices")) and screen_on
+            # Tarefas ↔ Agenda revezando no mesmo bloco: redesenha na troca
+            self._agenda_alt = (max(2, int(data.get("agenda_alt") or 15))
+                                if screen_on and "agenda" in render.blocks_in(
+                                    data.get("layout"), str(o.get("orientation", "")).startswith("portrait"))
+                                and render.agenda_view(data)[1] else 0)
             self._wait(o["interval"], started, max(n, 2) if cycling else n)
 
 
