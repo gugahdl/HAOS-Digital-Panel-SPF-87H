@@ -1,5 +1,14 @@
 # Mudanças
 
+## 0.23.0 — 03/12/2026
+
+- **Versículo do dia revezando com um bloco** (padrão: Energia): 10 s do bloco, depois 20 s do
+  versículo, com duas bolinhas mostrando em qual lado está. Os tempos e o bloco mudam no editor
+  (card "Versículo do dia"); vem desligado.
+- O texto vem da entidade do HA (atributos `text` e `reference`, padrão `sensor.verse_of_the_day`).
+  Se ela estiver sem texto, o painel usa uma lista offline que vem com o add-on (um por dia).
+- O texto encolhe até caber no bloco; se ainda assim não couber, termina com reticências.
+
 ## 0.22.0 — 02/12/2026
 
 - **Internet: caminho da conexão.** Embaixo do status aparecem os trechos de casa (ex.: Switch →

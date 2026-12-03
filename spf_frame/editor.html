@@ -255,6 +255,32 @@
   </section>
 
   <section class="card">
+    <h2>Versículo do dia</h2>
+    <p class="hint" style="margin-top:0">O versículo do dia, revezando no lugar
+      de um bloco: primeiro o bloco, depois o versículo, com duas bolinhas no canto.</p>
+    <div class="grid3">
+      <label class="f"><span>Mostrar o versículo</span>
+        <input type="checkbox" id="vs_enabled"></label>
+      <label class="f"><span>Revezando com o bloco</span>
+        <select id="vs_with">
+          <option value="energy">Energia</option><option value="people">Pessoas</option>
+          <option value="sensors">Sensores</option><option value="rooms">Em casa</option>
+          <option value="forecast">Previsão</option><option value="agenda">Agenda / Tarefas</option>
+          <option value="internet">Internet</option>
+        </select></label>
+      <label class="f"><span>Segundos do versículo</span>
+        <input type="number" min="3" max="600" id="vs_show"></label>
+      <label class="f"><span>Segundos do bloco</span>
+        <input type="number" min="3" max="600" id="vs_other"></label>
+      <label class="f"><span>Entidade do versículo (atributos text e reference)</span>
+        <input type="text" id="vs_entity" data-dom="any" placeholder="sensor.verse_of_the_day">
+        <div class="ent-info"></div></label>
+    </div>
+    <p class="hint">Se a entidade estiver sem texto (ou em branco), o painel usa a lista offline de
+      versículos que vem com o add-on.</p>
+  </section>
+
+  <section class="card">
     <h2>Internet</h2>
     <p class="hint" style="margin-top:0">Ponha o bloco <b>Internet</b> na disposição. Numa linha sozinho
       ele vira uma faixa fina; dividindo a linha com outro bloco, vira cartão. Mostra se está online
@@ -840,6 +866,13 @@ function fillGlobal(cfg) {
   const na = cfg.net_alert || {};
   $("#net_entity").value = na.entity || "";
   $("#net_text").value = na.text && na.text !== "SEM INTERNET" ? na.text : "";
+  const vs = { enabled: false, with: "energy", show_s: 20, other_s: 10,
+               entity: "sensor.verse_of_the_day", ...(cfg.verse || {}) };
+  $("#vs_entity").value = vs.entity || "";
+  $("#vs_enabled").checked = !!vs.enabled;
+  $("#vs_with").value = vs.with;
+  $("#vs_show").value = vs.show_s;
+  $("#vs_other").value = vs.other_s;
   const ni = cfg.internet || {};
   $("#inet_entity").value = ni.entity || "";
   $("#inet_ping").value = ni.ping || "";
@@ -853,6 +886,10 @@ function readGlobal() {
   const g = {};
   $$("[data-key]").filter(i => !isPageKey(i.dataset.key)).forEach(i => g[i.dataset.key] = val(i));
   g.net_alert = { entity: $("#net_entity").value.trim(), text: $("#net_text").value.trim() };
+  g.verse = { enabled: $("#vs_enabled").checked, with: $("#vs_with").value,
+              entity: $("#vs_entity").value.trim(),
+              show_s: parseInt($("#vs_show").value, 10) || 20,
+              other_s: parseInt($("#vs_other").value, 10) || 10 };
   g.internet = { entity: $("#inet_entity").value.trim(), ping: $("#inet_ping").value.trim(),
                  download: $("#inet_down").value.trim(), upload: $("#inet_up").value.trim(),
                  hops: $$("#inet_hops .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),

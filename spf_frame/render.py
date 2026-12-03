@@ -1452,6 +1452,12 @@ def blocks_in(layout, portrait):
 
 
 def _draw_block(d, block, box, data, now, extras, tile=None):
+    vv = data.get("verse") or {}
+    if block == (vv.get("with") or "energy") and vv.get("text"):
+        which, pager = verse_view(data)
+        if which == "verse":
+            draw_verse(d, box, vv, pager)
+            return
     if block == "notices":
         draw_notices(d, box, data, now)
     elif block == "radar":
@@ -1481,6 +1487,70 @@ def _draw_block(d, block, box, data, now, extras, tile=None):
             draw_agenda(d, box, data.get("events") or [], now)
         if pager:
             _dots(d, pager, box[2] - 16, box[1] + 23)
+
+
+ICON_BOOK = 0xF05DA      # book-open-page-variant
+
+
+def verse_view(data, t=None):
+    """Versículo do dia revezando com outro bloco: ("verse"|"other", bolinhas) ou (None, None).
+    Ciclo de other_s + show_s segundos alinhado ao relógio: primeiro o bloco, depois o versículo."""
+    v = data.get("verse")
+    if not v or not v.get("text"):
+        return None, None
+    a, b = max(2, int(v.get("other_s") or 10)), max(2, int(v.get("show_s") or 20))
+    ph = (time.time() if t is None else t) % (a + b)
+    return ("other", (0, 2)) if ph < a else ("verse", (1, 2))
+
+
+def _wrap(draw, text, fnt, max_w):
+    lines, cur = [], ""
+    for w in text.split():
+        t = f"{cur} {w}".strip()
+        if draw.textlength(t, font=fnt) <= max_w or not cur:
+            cur = t
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def draw_verse(draw, box, v, pager=None):
+    """Cartão "Versículo do dia": texto que encolhe até caber e a referência embaixo."""
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    w, h = x1 - x0, y1 - y0
+    text = (v.get("text") or "").strip()
+    text = text[:1].upper() + text[1:]
+    ref = v.get("ref") or ""
+    f_ref = font(15, "bold")
+    bottom = y1 - 34
+    # com cabeçalho enquanto a letra fica >= 16; texto longo: sem cabeçalho, letra maior
+    plans = [(True, s) for s in (22, 20, 19, 18, 17, 16)] + [(False, s) for s in (18, 17, 16, 15, 14, 13)]
+    for with_header, size in plans:
+        top = y0 + (44 if with_header else 12)
+        fnt = font(size, "cond" if size < 18 else "regular")
+        lh = int(size * 1.28)
+        lines = _wrap(draw, f"“{text}”", fnt, w - 32)
+        if len(lines) * lh <= bottom - top:
+            break
+    else:                                   # não coube nem pequeno: corta com reticências
+        lines = lines[:max(1, (bottom - top) // lh)]
+        lines[-1] = fit(draw, lines[-1] + "…", fnt, w - 32)
+    if with_header:
+        header(draw, x0 + 16, y0 + 14, ICON_BOOK, "VERSÍCULO DO DIA")
+    if pager:
+        _dots(draw, pager, x1 - 16, y0 + 23) if with_header else _dots(draw, pager, x0 + 72, y1 - 20)
+    y = top + max(0, (bottom - top - len(lines) * lh) // 2)
+    for ln in lines:
+        draw.text((x0 + 16, y), ln, font=fnt, fill=TEXT)
+        y += lh
+    if not with_header:                     # sem cabeçalho: ícone ao lado da referência
+        draw.text((x0 + 16, y1 - 30), chr(ICON_BOOK), font=font(18, "icon"), fill=ACCENT)
+    rw = draw.textlength(ref, font=f_ref)
+    draw.text((x1 - 16 - rw, y1 - 28), ref, font=f_ref, fill=ACCENT)
 
 
 def agenda_view(data, t=None):
@@ -1631,6 +1701,16 @@ if __name__ == "__main__":
         if "--speed" in args:
             sd["internet"]["speed"] = {"down": 312.4, "up": 98.2, "unit": "Mbit/s",
                                        "at": sd["now"] - timedelta(hours=2)}
+        if "--verse" in args:
+            sd["verse"] = {"text": "Porque Deus amou ao mundo de tal maneira que deu o seu Filho "
+                                   "unigênito, para que todo o que nele crê não pereça, mas tenha "
+                                   "a vida eterna.", "ref": "João 3:16", "with": "energy",
+                           "show_s": 20, "other_s": 10}
+            if "--verse-text" in args:
+                sd["verse"]["text"] = args[args.index("--verse-text") + 1]
+                sd["verse"]["ref"] = args[args.index("--verse-text") + 2]
+            if "--verse-now" in args:
+                sd["verse"]["other_s"], sd["verse"]["show_s"] = 2, 10 ** 9
         if "--deco-off" in args:
             hops[1]["ok"] = False
             hops[1]["ms"] = None
