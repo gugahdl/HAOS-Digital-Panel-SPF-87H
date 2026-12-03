@@ -1,5 +1,14 @@
 # Mudanças
 
+## 0.26.1 — 03/12/2026
+
+- **Notificação do HA não fica mais para sempre na faixa:** ela entra assim que chega e volta
+  2 vezes por minuto (8 s cada) durante os primeiros 5 minutos; depois para de aparecer no
+  painel (continua no sininho do HA). Nessas janelas ela passa na frente das atualizações e das
+  informações paradas. Conta a partir de quando a notificação foi criada no HA.
+- No editor (card "Faixa de avisos"): vezes por minuto e por quantos minutos. Com 0 minutos volta o
+  jeito da 0.26.0 (revezando até ser dispensada). As atualizações continuam como estavam.
+
 ## 0.26.0 — 03/12/2026
 
 - **Notificações do HA na faixa Avisos:** as notificações persistentes (as do sininho da barra

@@ -340,7 +340,10 @@ def notify_to_notice(body):
 
 # ---- notificações do próprio HA (o sininho da barra lateral) e atualizações disponíveis (update.*)
 # aparecem na faixa Avisos sem piscar, revezando com as informações paradas
-DEFAULT_HA_NOTICES = {"notifications": True, "updates": True, "ignore": [], "rotate_s": 8}
+# notificação: aparece `notif_per_min` vezes por minuto (por `rotate_s` s) durante `notif_minutes`
+# min desde que chegou e depois para (0 min = fica revezando até ser dispensada no HA)
+DEFAULT_HA_NOTICES = {"notifications": True, "updates": True, "ignore": [], "rotate_s": 8,
+                      "notif_per_min": 2, "notif_minutes": 5}
 DEFAULTS["ha_notices"] = dict(DEFAULT_HA_NOTICES)
 MAX_HA_NOTIFS = 5
 UPDATES_EVERY = 300                  # procura entidades update.* novas a cada 5 min
@@ -370,6 +373,7 @@ class HANotifications:
     def __init__(self):
         self._lock = threading.Lock()
         self._d = {}
+        self._seen = {}                  # id → quando o painel viu a notificação pela 1ª vez
         self.wake = None
 
     def apply(self, ev):
@@ -383,7 +387,11 @@ class HANotifications:
                 if kind == "removed":
                     self._d.pop(nid, None)
                 elif isinstance(n, dict):
+                    if kind != "current" and n != self._d.get(nid):
+                        self._seen[nid] = time.time()      # nova ou recriada: conta de novo
+                    self._seen.setdefault(nid, time.time())
                     self._d[nid] = n
+            self._seen = {k: v for k, v in self._seen.items() if k in self._d}
             changed = set(self._d) != before or kind in ("added", "updated")
         if changed:
             log(f"Notificações do HA: {len(self._d)}")
@@ -392,7 +400,7 @@ class HANotifications:
 
     def items(self):
         with self._lock:
-            return [dict(n, notification_id=k) for k, n in self._d.items()]
+            return [dict(n, notification_id=k, _seen=self._seen.get(k)) for k, n in self._d.items()]
 
 
 HA_NOTIFS = HANotifications()
@@ -416,8 +424,46 @@ def ha_notification_banners(items, ignore=()):
             continue
         out.append({"text": title or msg, "msg": msg if title else None,
                     "sub": _when(n.get("created_at")), "icon": mdi_code("bell-badge") or 0xF116B,
-                    "color": NOTICE_COLORS["azul"], "blink": False, "kind": "notification"})
+                    "color": NOTICE_COLORS["azul"], "blink": False, "kind": "notification",
+                    "t0": _notif_t0(n)})
     return out[:MAX_HA_NOTIFS]
+
+
+def _notif_t0(n):
+    """Quando a notificação chegou (epoch): created_at do HA; sem ele, quando o painel a viu."""
+    try:
+        t = datetime.fromisoformat(str(n.get("created_at"))).timestamp()
+    except (TypeError, ValueError):
+        t = None
+    seen = n.get("_seen")
+    if t is None or t > time.time() + 60:          # sem data ou relógio estranho
+        return seen or time.time()
+    return t
+
+
+def notif_schedule(banners, per_min, minutes, show_s, t=None):
+    """Separa as notificações em (na tela agora, revezando sempre, s até a próxima mudança).
+    Cada uma aparece `per_min` vezes por minuto, por `show_s` s, contando de quando chegou, até
+    `minutes` min; depois some do painel (continua no HA). minutes 0 = revezando até dispensar."""
+    t = time.time() if t is None else t
+    if not minutes:
+        return [], list(banners), None
+    period = 60.0 / max(1, per_min)
+    show = min(float(show_s), period - 1)
+    now_on, nxt = [], None
+    for b in banners:
+        age = max(0.0, t - (b.get("t0") or t))
+        if age >= minutes * 60:
+            continue                                  # já passou o tempo: não aparece mais
+        ph = age % period
+        if ph < show:
+            now_on.append(b)
+            edge = show - ph
+        else:
+            edge = period - ph
+        edge = min(edge, minutes * 60 - age)
+        nxt = edge if nxt is None else min(nxt, edge)
+    return now_on, [], nxt
 
 
 def _update_name(st):
@@ -615,10 +661,11 @@ def normalize(raw, base):
             ig = rh["ignore"]
             ig = ig.split(",") if isinstance(ig, str) else ig if isinstance(ig, list) else []
             hn["ignore"] = [s(x) for x in ig if s(x)][:20]
-        try:
-            hn["rotate_s"] = max(3, min(120, int(rh.get("rotate_s", hn["rotate_s"]))))
-        except (TypeError, ValueError):
-            pass
+        for k, lo, hi in (("rotate_s", 3, 120), ("notif_per_min", 1, 6), ("notif_minutes", 0, 240)):
+            try:
+                hn[k] = max(lo, min(hi, int(rh.get(k, hn.get(k, DEFAULT_HA_NOTICES[k])))))
+            except (TypeError, ValueError):
+                hn[k] = hn.get(k, DEFAULT_HA_NOTICES[k])
         o["ha_notices"] = hn
     if isinstance(raw.get("info_items"), list):
         o["info_items"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
@@ -1153,17 +1200,20 @@ class Collector:
         self.update_states = {x["entity_id"]: x for x in sts}
 
     def ha_banners(self, o):
-        """Avisos calmos da faixa: notificações do HA e atualizações disponíveis."""
-        hn = o.get("ha_notices") or {}
+        """(avisos calmos revezando na faixa, notificações na tela agora, s até a próxima troca).
+        Calmos: atualizações disponíveis (e notificações, se elas ficam até serem dispensadas)."""
+        hn = {**DEFAULT_HA_NOTICES, **(o.get("ha_notices") or {})}
         ignore = hn.get("ignore") or []
-        out = ha_notification_banners(HA_NOTIFS.items(), ignore) if hn.get("notifications") else []
+        notifs = ha_notification_banners(HA_NOTIFS.items(), ignore) if hn.get("notifications") else []
+        timed, out, nxt = notif_schedule(notifs, hn["notif_per_min"], hn["notif_minutes"],
+                                         hn["rotate_s"])
         if hn.get("updates") and self.update_ids:
             peek = getattr(self.ha, "peek", None)
             sts = [(peek(e) if peek else None) or self.update_states.get(e) for e in self.update_ids]
             b = ha_update_banner(sts, ignore)
             if b:
                 out.append(b)
-        return out
+        return out, timed, nxt
 
     def refresh(self, o, force=False):
         t = time.monotonic()
@@ -1474,7 +1524,7 @@ class Collector:
                     o.get("layout"), str(o.get("orientation", "")).startswith("portrait"), "radar")
                 data.pop("radar")
         self._net_alert(o, data)
-        data["ha_notices"] = self.ha_banners(o)
+        data["ha_notices"], data["ha_timed"], data["ha_next"] = self.ha_banners(o)
         data["ha_rotate"] = (o.get("ha_notices") or {}).get("rotate_s") or 8
         vs = o.get("verse") or {}
         if vs.get("enabled") and vs.get("with", "energy") in blocks:
@@ -1809,6 +1859,9 @@ class Dashboard(threading.Thread):
             a = getattr(self, "_notice_alt", 0)          # faixa: notificações/atualizações revezando
             if a:
                 nxt = min(nxt, a - (time.time() % a) + 0.05)
+            at = getattr(self, "_notif_at", None)         # notificação do HA entrando/saindo
+            if at:
+                nxt = max(0.05, min(nxt, at - time.time() + 0.05))
             if getattr(self, "_blink", False):
                 nxt = min(nxt, 1 - (time.time() % 1) + 0.02)
             return nxt
@@ -1893,6 +1946,7 @@ class Dashboard(threading.Thread):
             self._fc_alts = [a for a in (render.forecast_alts(fc) if fc and "forecast" in
                                          render.blocks_in(data.get("layout"), str(o.get(
                                              "orientation", "")).startswith("portrait")) else ())]
+            self._notif_at = (time.time() + data["ha_next"]) if data.get("ha_next") else None
             self._notice_alt = (max(3, int(data.get("ha_rotate") or 8))
                                 if screen_on and (data.get("_ha_slots") or 1) > 1 else 0)
             self._wait(o["interval"], started, max(n, 2) if cycling else n)
