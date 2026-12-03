@@ -34,7 +34,9 @@ USB no modo *Mini Monitor*, num painel de parede.
   - sem aviso, mostra informações gerais (ex.: nascer e pôr do sol);
   - quando chega um aviso, ele entra por cima, piscando a cada 1 s, com ícone, título, mensagem e
     uma barrinha do tempo que falta;
-  - a queda de internet aparece em amarelo.
+  - a queda de internet aparece em amarelo;
+  - as notificações do próprio HA (o sininho) e as atualizações disponíveis (Core, OS, add-ons,
+    HACS...) ficam na faixa sem piscar até serem dispensadas ou instaladas.
 - **Disposição:** livre, com até 3 páginas que se revezam, em paisagem ou retrato.
 - **Editor visual no menu do HA** (Ingress), com pré-visualização.
 - **Brilho e liga/desliga pelo HA:** `input_number` e `input_boolean`, criados sozinhos.

@@ -336,6 +336,133 @@ def notify_to_notice(body):
     if not (n.get("icone") or n.get("icon")) and (ic1 or ic2):
         n["icone"] = ic1 or ic2
     return n
+
+
+# ---- notificações do próprio HA (o sininho da barra lateral) e atualizações disponíveis (update.*)
+# aparecem na faixa Avisos sem piscar, revezando com as informações paradas
+DEFAULT_HA_NOTICES = {"notifications": True, "updates": True, "ignore": [], "rotate_s": 8}
+DEFAULTS["ha_notices"] = dict(DEFAULT_HA_NOTICES)
+MAX_HA_NOTIFS = 5
+UPDATES_EVERY = 300                  # procura entidades update.* novas a cada 5 min
+
+
+def _plain(md, limit):
+    """Markdown de uma notificação do HA → uma linha de texto que a fonte da tela desenha."""
+    t = str(md or "")
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)                 # imagens
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)                # [texto](link) → texto
+    t = re.sub(r"<[^>]+>", " ", t)                                 # html
+    t = re.sub(r"(\*\*|__|`)", "", t)
+    t = re.sub(r"(?m)^\s*(#+|>|[-*] )\s*", "", t)                  # títulos, citações, listas
+    t, _ = _strip_symbols(t)
+    return t[:limit].strip()
+
+
+def _ignored(ignore, *texts):
+    low = " ".join(str(x or "") for x in texts).lower()
+    return any(w and w.lower() in low for w in ignore or [])
+
+
+class HANotifications:
+    """Notificações persistentes do HA, mantidas pela assinatura `persistent_notification/subscribe`
+    do websocket (o Watcher recebe e chama `apply`)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._d = {}
+        self.wake = None
+
+    def apply(self, ev):
+        kind = ev.get("type")
+        items = ev.get("notifications") or {}
+        with self._lock:
+            before = set(self._d)
+            if kind == "current":
+                self._d = {}
+            for nid, n in items.items():
+                if kind == "removed":
+                    self._d.pop(nid, None)
+                elif isinstance(n, dict):
+                    self._d[nid] = n
+            changed = set(self._d) != before or kind in ("added", "updated")
+        if changed:
+            log(f"Notificações do HA: {len(self._d)}")
+            if self.wake is not None:
+                self.wake.set()
+
+    def items(self):
+        with self._lock:
+            return [dict(n, notification_id=k) for k, n in self._d.items()]
+
+
+HA_NOTIFS = HANotifications()
+
+
+def _when(iso):
+    """'2026-12-03T14:30:00+00:00' → 'às 14:30' (hoje) ou '02/12'."""
+    try:
+        t = datetime.fromisoformat(str(iso)).astimezone().replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return ""
+    return f"às {t:%H:%M}" if t.date() == datetime.now().date() else f"{t:%d/%m}"
+
+
+def ha_notification_banners(items, ignore=()):
+    """Notificações persistentes → avisos calmos da faixa (a mais nova primeiro)."""
+    out = []
+    for n in sorted(items, key=lambda n: str(n.get("created_at") or ""), reverse=True):
+        title, msg = _plain(n.get("title"), 60), _plain(n.get("message"), 160)
+        if not (title or msg) or _ignored(ignore, n.get("notification_id"), title, msg):
+            continue
+        out.append({"text": title or msg, "msg": msg if title else None,
+                    "sub": _when(n.get("created_at")), "icon": mdi_code("bell-badge") or 0xF116B,
+                    "color": NOTICE_COLORS["azul"], "blink": False, "kind": "notification"})
+    return out[:MAX_HA_NOTIFS]
+
+
+def _update_name(st):
+    a = st.get("attributes") or {}
+    name = str(a.get("title") or "").strip()
+    if not name:
+        name = str(a.get("friendly_name") or st.get("entity_id", "")).strip()
+        name = re.sub(r"(?i)^atualiza[çc][ãa]o( d[eoa])?\s+|\s+update$", "", name)
+    return name
+
+
+def _short_update_name(name):
+    name = re.sub(r"^Home Assistant\s+", "", name)
+    return {"Operating System": "OS"}.get(name, name)
+
+
+def ha_update_banner(states, ignore=()):
+    """Entidades update.* ligadas (atualização disponível) → um aviso só, com a lista."""
+    ups = []
+    for st in states:
+        if not st or st.get("state") != "on":
+            continue
+        a = st.get("attributes") or {}
+        name = _update_name(st)
+        if _ignored(ignore, st.get("entity_id"), name, a.get("friendly_name")):
+            continue
+        ups.append((name, str(a.get("installed_version") or ""), str(a.get("latest_version") or ""),
+                    bool(a.get("in_progress"))))
+    if not ups:
+        return None
+    ups.sort(key=lambda u: (not u[0].startswith("Home Assistant"), u[0].lower()))
+    b = {"icon": mdi_code("package-up") or 0xF03D5, "color": NOTICE_COLORS["verde"],
+         "blink": False, "kind": "updates", "count": len(ups)}
+    if len(ups) == 1:
+        name, cur, new, busy = ups[0]
+        b["text"] = "Atualização disponível"
+        b["msg"] = f"{name} {cur} → {new}" if cur and new else f"{name} {new}".strip()
+        b["sub"] = "instalando…" if busy else ""
+    else:
+        b["text"] = f"{len(ups)} atualizações disponíveis"
+        b["msg"] = " · ".join(f"{_short_update_name(n)} {v}".strip() for n, _, v, _ in ups)
+        b["sub"] = "instalando…" if any(u[3] for u in ups) else ""
+    return b
+
+
 RAINY = {"rainy", "pouring", "lightning-rainy", "snowy-rainy", "hail"}
 DEFAULTS["radar"] = dict(DEFAULT_RADAR)
 RADAR = radar.RadarSource()
@@ -478,6 +605,21 @@ def normalize(raw, base):
         o["internet"]["hops"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
                                  for x in (ri.get("hops") or []) if isinstance(x, dict)
                                  and "." in s(x.get("entity"))][:MAX_HOPS]
+    if isinstance(raw.get("ha_notices"), dict):
+        rh = raw["ha_notices"]
+        hn = dict(o.get("ha_notices") or DEFAULT_HA_NOTICES)
+        for k in ("notifications", "updates"):
+            if k in rh:
+                hn[k] = bool(rh[k])
+        if "ignore" in rh:
+            ig = rh["ignore"]
+            ig = ig.split(",") if isinstance(ig, str) else ig if isinstance(ig, list) else []
+            hn["ignore"] = [s(x) for x in ig if s(x)][:20]
+        try:
+            hn["rotate_s"] = max(3, min(120, int(rh.get("rotate_s", hn["rotate_s"]))))
+        except (TypeError, ValueError):
+            pass
+        o["ha_notices"] = hn
     if isinstance(raw.get("info_items"), list):
         o["info_items"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
                            for x in raw["info_items"]
@@ -756,6 +898,12 @@ class StateCache:
             self.put(s)
         return s
 
+    def peek(self, entity_id):
+        """Estado que chegou pelo websocket (sem ir à API); None se não tiver ou estiver velho."""
+        with self._lock:
+            hit = self._d.get(entity_id)
+        return hit[1] if hit and time.monotonic() - hit[0] < self.MAX_AGE else None
+
     def states(self):
         return self.ha.states()
 
@@ -775,11 +923,13 @@ class StateCache:
         return self.ha.todo_items(*a)
 
 
-def watched_entities(o, people_ids, todo_ids=()):
+def watched_entities(o, people_ids, todo_ids=(), update_ids=()):
     """Entidades que, ao mudar, devem redesenhar a tela — só as dos blocos visíveis."""
     blocks = page_blocks(o)
     ids = {o.get("brightness_entity"), o.get("screen_entity"),
            (o.get("net_alert") or {}).get("entity")}
+    if (o.get("ha_notices") or {}).get("updates"):
+        ids |= set(update_ids)            # atualização disponível: vale com ou sem o bloco
     ag = o.get("agenda_show") or {}
     if "agenda" in blocks and ag.get("mode") == "entity":
         ids.add(ag.get("entity"))
@@ -882,6 +1032,8 @@ class Watcher(threading.Thread):
                 # avisos temporários: qualquer automação dispara o evento `painel_quarto_aviso`
                 ws.send(json.dumps({"id": 1001, "type": "subscribe_trigger",
                                     "trigger": {"platform": "event", "event_type": NOTICE_EVENT}}))
+                # notificações do HA (sininho): a 1ª mensagem traz todas as atuais
+                ws.send(json.dumps({"id": 1002, "type": "persistent_notification/subscribe"}))
                 # o que mudou antes da assinatura pode estar velho no cache
                 self.cache.clear()
                 self.settings.wake.set()
@@ -901,9 +1053,13 @@ class Watcher(threading.Thread):
                         msg = json.loads(ws.recv())
                     except websocket.WebSocketTimeoutException:
                         continue
-                    if msg.get("type") == "result" and msg.get("id") == 1001 \
+                    if msg.get("type") == "result" and msg.get("id") in (1001, 1002) \
                             and not msg.get("success"):
-                        log(f"Não consegui assinar {NOTICE_EVENT}: {msg.get('error')}")
+                        what = NOTICE_EVENT if msg.get("id") == 1001 else "as notificações do HA"
+                        log(f"Não consegui assinar {what}: {msg.get('error')}")
+                    if msg.get("type") == "event" and msg.get("id") == 1002:
+                        HA_NOTIFS.apply(msg.get("event") or {})
+                        continue
                     if msg.get("type") == "event":
                         trig = ((msg.get("event") or {}).get("variables") or {}).get("trigger") or {}
                         if msg.get("id") == 1001:
@@ -980,9 +1136,40 @@ class Collector:
         self.todo_ids, self.todos, self.todo_sig = [], [], None
         self._stale = set()            # listas mostrando itens guardados (fora do ar)
         self.slow_at = self.forecast_at = 0.0
+        self.update_ids, self.update_states, self.updates_at = [], {}, 0.0
+
+    def _refresh_updates(self, o):
+        """Lista as entidades update.* (Core, OS, Supervisor, add-ons, HACS, firmwares...).
+        Depois disso, as mudanças chegam em tempo real pelo Watcher."""
+        if not (o.get("ha_notices") or {}).get("updates"):
+            self.update_ids, self.update_states = [], {}
+            return
+        try:
+            sts = [x for x in self.ha.states() if x.get("entity_id", "").startswith("update.")]
+        except Exception as e:  # noqa: BLE001
+            log(f"Atualizações do HA indisponíveis: {e!r}")
+            return
+        self.update_ids = sorted(x["entity_id"] for x in sts)
+        self.update_states = {x["entity_id"]: x for x in sts}
+
+    def ha_banners(self, o):
+        """Avisos calmos da faixa: notificações do HA e atualizações disponíveis."""
+        hn = o.get("ha_notices") or {}
+        ignore = hn.get("ignore") or []
+        out = ha_notification_banners(HA_NOTIFS.items(), ignore) if hn.get("notifications") else []
+        if hn.get("updates") and self.update_ids:
+            peek = getattr(self.ha, "peek", None)
+            sts = [(peek(e) if peek else None) or self.update_states.get(e) for e in self.update_ids]
+            b = ha_update_banner(sts, ignore)
+            if b:
+                out.append(b)
+        return out
 
     def refresh(self, o, force=False):
         t = time.monotonic()
+        if force or not self.updates_at or t - self.updates_at > UPDATES_EVERY:
+            self._refresh_updates(o)
+            self.updates_at = t
         if force or not self.slow_at or t - self.slow_at > self.SLOW_EVERY:
             self._refresh_slow(o)
             self.slow_at = t
@@ -1287,6 +1474,8 @@ class Collector:
                     o.get("layout"), str(o.get("orientation", "")).startswith("portrait"), "radar")
                 data.pop("radar")
         self._net_alert(o, data)
+        data["ha_notices"] = self.ha_banners(o)
+        data["ha_rotate"] = (o.get("ha_notices") or {}).get("rotate_s") or 8
         vs = o.get("verse") or {}
         if vs.get("enabled") and vs.get("with", "energy") in blocks:
             v = self._verse_entity(vs.get("entity")) or verse_of_day()
@@ -1547,7 +1736,8 @@ class Dashboard(threading.Thread):
         ids = set()
         for i, p in enumerate(page_configs(self.settings.get())):
             c = self.collectors.get(i)
-            ids |= set(watched_entities(p, c.people_ids if c else [], c.todo_ids if c else []))
+            ids |= set(watched_entities(p, c.people_ids if c else [], c.todo_ids if c else [],
+                                        c.update_ids if c else []))
         return sorted(ids)
 
     _black = None
@@ -1615,6 +1805,9 @@ class Dashboard(threading.Thread):
                 nxt_ph = next(x for x in (a, a + b / 2, a + b) if x > ph)   # meio = troca de página
                 nxt = min(nxt, nxt_ph - ph + 0.05)
             for a in getattr(self, "_fc_alts", ()):     # Previsão: dias ↔ 24 h, temp ↔ umidade
+                nxt = min(nxt, a - (time.time() % a) + 0.05)
+            a = getattr(self, "_notice_alt", 0)          # faixa: notificações/atualizações revezando
+            if a:
                 nxt = min(nxt, a - (time.time() % a) + 0.05)
             if getattr(self, "_blink", False):
                 nxt = min(nxt, 1 - (time.time() % 1) + 0.02)
@@ -1700,6 +1893,8 @@ class Dashboard(threading.Thread):
             self._fc_alts = [a for a in (render.forecast_alts(fc) if fc and "forecast" in
                                          render.blocks_in(data.get("layout"), str(o.get(
                                              "orientation", "")).startswith("portrait")) else ())]
+            self._notice_alt = (max(3, int(data.get("ha_rotate") or 8))
+                                if screen_on and (data.get("_ha_slots") or 1) > 1 else 0)
             self._wait(o["interval"], started, max(n, 2) if cycling else n)
 
 
@@ -2004,6 +2199,7 @@ def main():
     Frame(store, settings.keepalive).start()
     dash = Dashboard(store, settings, cache)
     NOTICES.wake = settings.wake
+    HA_NOTIFS.wake = settings.wake
     dash.start()
     Watcher(settings, cache, dash).start()
     RadarAnimator(store, dash).start()

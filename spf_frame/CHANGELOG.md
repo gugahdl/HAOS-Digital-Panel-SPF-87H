@@ -1,5 +1,22 @@
 # Mudanças
 
+## 0.26.0 — 03/12/2026
+
+- **Notificações do HA na faixa Avisos:** as notificações persistentes (as do sininho da barra
+  lateral, ex.: "Login attempt failed", integração com problema) aparecem em azul, com título,
+  texto e a hora. Ficam enquanto existirem no HA: dispensou lá, some do painel. Chegam em tempo
+  real pelo websocket (`persistent_notification/subscribe`).
+- **Atualizações disponíveis:** qualquer entidade `update.*` ligada (Core, OS, Supervisor,
+  add-ons, HACS, firmwares) vira um aviso verde. Uma só: "Atualização disponível" com o nome e
+  "versão atual → nova"; várias: "3 atualizações disponíveis" com a lista. Some quando a
+  atualização é instalada ou pulada; durante a instalação aparece "instalando…".
+- Esses avisos **não piscam** e não têm barrinha de tempo. Mais de um revezam entre si e com as
+  informações paradas da faixa (padrão: 8 s cada), com bolinhas à direita. Aviso de automação e
+  queda de internet continuam passando na frente.
+- Sem o bloco Avisos na disposição, a faixa aparece abaixo do relógio enquanto houver algum deles.
+- No editor (card "Faixa de avisos"): liga/desliga cada um, os segundos de cada aviso na faixa e
+  uma lista de palavras ou entidades para ignorar.
+
 ## 0.25.1 — 03/12/2026
 
 - **Versículos próprios:** se existir `/data/versiculos.json` (mesmo formato do `versiculos.json`
