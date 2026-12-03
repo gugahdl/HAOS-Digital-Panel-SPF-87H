@@ -1,5 +1,12 @@
 # Mudanças
 
+## 0.25.1 — 03/12/2026
+
+- **Versículos próprios:** se existir `/data/versiculos.json` (mesmo formato do `versiculos.json`
+  embutido), ele é usado no lugar da lista que vem com o add-on. Como fica em `/data`, a sua
+  lista sobrevive às atualizações e a uma reinstalação com cópia dos dados.
+- **Editor:** exemplos dos campos trocados por nomes genéricos.
+
 ## 0.25.0 — 03/12/2026
 
 - **Ícone e logo próprios:** o add-on deixa de aparecer sem imagem na loja e na página do HA.

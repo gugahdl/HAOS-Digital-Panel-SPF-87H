@@ -107,6 +107,8 @@ MAX_HOPS = 3
 DEFAULT_VERSE = {"enabled": False, "with": "energy", "show_s": 20, "other_s": 10,
                  "entity": "sensor.verse_of_the_day"}
 DEFAULTS["verse"] = dict(DEFAULT_VERSE)
+# lista própria em /data/versiculos.json (sobrevive a atualizações) tem preferência sobre a embutida
+VERSES_FILE_USER = "/data/versiculos.json"
 VERSES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "versiculos.json")
 _VERSES = {}
 
@@ -115,7 +117,8 @@ def verse_of_day(day=None):
     """{"ref", "text", "translation"} do dia (o mesmo o dia todo; ordem embaralhada fixa)."""
     if "list" not in _VERSES:
         try:
-            d = json.load(open(VERSES_FILE, encoding="utf-8"))
+            path = VERSES_FILE_USER if os.path.isfile(VERSES_FILE_USER) else VERSES_FILE
+            d = json.load(open(path, encoding="utf-8"))
             _VERSES["list"], _VERSES["tr"] = d.get("verses") or [], d.get("translation") or ""
         except (OSError, ValueError) as e:
             log(f"Versículos indisponíveis: {e!r}")

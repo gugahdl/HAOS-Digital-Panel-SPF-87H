@@ -918,7 +918,7 @@ function hopRows(list) {
     const r = document.createElement("div");
     r.className = "sens-row";
     r.innerHTML = `<input type="text" data-sf="name" placeholder="Trecho ${i + 1} (ex.: Switch, Roteador)">
-      <div><input type="text" data-sf="entity" data-dom="any" placeholder="sensor.192_168_0_1_round_trip_time_average"><div class="ent-info"></div></div>`;
+      <div><input type="text" data-sf="entity" data-dom="any" placeholder="sensor.roteador_round_trip_time_average"><div class="ent-info"></div></div>`;
     $('[data-sf="name"]', r).value = v.name || "";
     $('[data-sf="entity"]', r).value = v.entity || "";
     box.append(r);
