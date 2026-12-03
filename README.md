@@ -1,5 +1,7 @@
 > 🇧🇷 Este README está em **português (pt-BR)** primeiro e, logo depois, em **inglês (en-US)**. · 🇺🇸 This README is in **Portuguese (pt-BR)** first, followed by **English (en-US)** — [jump to English](#english-en-us).
 
+<p align="center"><img src="docs/icon.png" width="140" alt="Ícone do add-on / add-on icon"></p>
+
 # HAOS Digital Panel SPF-87H
 
 <p align="center">

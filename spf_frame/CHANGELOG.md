@@ -1,5 +1,12 @@
 # Mudanças
 
+## 0.25.0 — 03/12/2026
+
+- **Ícone e logo próprios:** o add-on deixa de aparecer sem imagem na loja e na página do HA.
+  O desenho é o próprio porta-retrato em retrato (borda prateada, corpo preto brilhante, sem a
+  marca) com o painel na tela: relógio, clima e a previsão. O `icon.png` é uma versão
+  simplificada, que continua legível pequena na lista de add-ons.
+
 ## 0.24.2 — 03/12/2026
 
 - **Mais um compromisso na Agenda (retrato):** espaço entre os cartões de 12 para 8 px (de cima a
