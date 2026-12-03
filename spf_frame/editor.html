@@ -328,7 +328,7 @@
     <p class="hint" style="margin-top:0">Ponha o bloco <b>Avisos</b> na disposição (ex.: logo abaixo do
       relógio). Parada, a faixa mostra as informações abaixo; quando chega um aviso, ele entra por
       cima, piscando a cada 1 s, com a barrinha do tempo que falta. Sem o bloco na disposição, a faixa
-      só aparece durante o aviso.</p>
+      só aparece enquanto houver aviso (incluindo notificações e atualizações do HA).</p>
     <h3 class="sub">Informações paradas (até 6)</h3>
     <div id="info_items"></div>
     <p class="hint">Sensor de pressão ganha uma setinha: ↑ subiu, ↓ caiu ou → estável na última hora
@@ -343,6 +343,22 @@
     </div>
     <p class="hint">Fica na faixa (amarelo) enquanto a entidade indicar queda: conectividade
       <b>desligada</b> (ou "problema" <b>ligado</b>). Sem leitura (ex.: HA reiniciando) não conta.</p>
+    <h3 class="sub">Notificações e atualizações do HA</h3>
+    <div class="grid3">
+      <label class="f"><span>Notificações do HA (o sininho)</span>
+        <input type="checkbox" id="hn_notifs"></label>
+      <label class="f"><span>Atualizações disponíveis</span>
+        <input type="checkbox" id="hn_updates"></label>
+      <label class="f"><span>Segundos de cada na faixa</span>
+        <input type="number" min="3" max="120" id="hn_rotate"></label>
+      <label class="f"><span>Ignorar (palavras ou entidades, separadas por vírgula)</span>
+        <input type="text" id="hn_ignore" placeholder="ex.: update.meu_firmware, login"></label>
+    </div>
+    <p class="hint">Ficam na faixa <b>sem piscar</b> enquanto existirem no HA: a notificação (azul)
+      some quando você a dispensa no HA, e a atualização (verde) quando é instalada ou pulada. Mais
+      de uma revezam entre si e com as informações paradas, com bolinhas à direita. Atualizações:
+      Core, OS, Supervisor, add-ons, HACS, firmwares... qualquer entidade <code>update.*</code>.
+      O que tiver uma das palavras no título, no texto ou no id não aparece.</p>
     <h3 class="sub">Avisos das automações</h3>
     <p class="hint" style="margin-top:0">Qualquer automação manda um aviso disparando o evento
       <code>painel_quarto_aviso</code>:</p>
@@ -888,6 +904,11 @@ function fillGlobal(cfg) {
   $("#inet_up").value = ni.upload || "";
   hopRows(ni.hops || []);
   infoRows(cfg.info_items || []);
+  const hn = { notifications: true, updates: true, ignore: [], rotate_s: 8, ...(cfg.ha_notices || {}) };
+  $("#hn_notifs").checked = !!hn.notifications;
+  $("#hn_updates").checked = !!hn.updates;
+  $("#hn_rotate").value = hn.rotate_s;
+  $("#hn_ignore").value = (hn.ignore || []).join(", ");
 }
 
 function readGlobal() {
@@ -903,6 +924,9 @@ function readGlobal() {
                  hops: $$("#inet_hops .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
                                                             entity: $('[data-sf="entity"]', r).value.trim() }))
                    .filter(x => x.entity) };
+  g.ha_notices = { notifications: $("#hn_notifs").checked, updates: $("#hn_updates").checked,
+                   rotate_s: parseInt($("#hn_rotate").value, 10) || 8,
+                   ignore: $("#hn_ignore").value.split(",").map(x => x.trim()).filter(Boolean) };
   g.info_items = $$("#info_items .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
                                                          entity: $('[data-sf="entity"]', r).value.trim() }))
     .filter(x => x.entity);

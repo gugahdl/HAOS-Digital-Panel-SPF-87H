@@ -1270,15 +1270,31 @@ def with_notices(rows):
     return rows[:at] + [["notices"]] + rows[at:]
 
 
+def strip_slots(data):
+    """Faixa sem aviso urgente: notificações/atualizações do HA revezando com as informações
+    paradas (que entram como uma vez a mais na roda, se houver)."""
+    calm = list(data.get("ha_notices") or [])
+    return calm + (["info"] if calm and data.get("info") else [])
+
+
 def draw_notices(draw, box, data, now):
     banners = data.get("_banners") or []
+    slots = strip_slots(data)
+    data["_ha_slots"] = 0 if banners else len(slots)
     if banners:
         draw_banner(draw, box, banners[0], now, more=len(banners) - 1)
+    elif slots:
+        n = len(slots)
+        k = int(time.time() // max(3, int(data.get("ha_rotate") or 8))) % n
+        if slots[k] == "info":
+            draw_info(draw, box, data.get("info") or [], data)
+        else:
+            draw_banner(draw, box, slots[k], now, page=(k, n) if n > 1 else None)
     else:
         draw_info(draw, box, data.get("info") or [], data)
 
 
-def draw_banner(draw, box, b, now, more=0):
+def draw_banner(draw, box, b, now, more=0, page=None):
     """Aviso: selo redondo com ícone, título, horário à direita e a barrinha do tempo que
     falta. Pisca a cada segundo: cheio na cor do aviso / escuro com contorno."""
     x0, y0, x1, y1 = box
@@ -1311,6 +1327,8 @@ def draw_banner(draw, box, b, now, more=0):
     right = x1 - 14
     two = bool(b.get("msg"))              # 2 linhas: horário e "+N" sobem para a linha do título
     ry = cy - 9 if two else cy
+    if page:                              # bolinhas: qual aviso da roda está na tela
+        right -= _dots(draw, page, right, ry) + 12
     if sub:
         draw.text((right, ry), sub, font=fs, fill=sub_c, anchor="rm")
         right -= draw.textlength(sub, font=fs) + 12
@@ -1696,7 +1714,7 @@ def render(data, portrait=False):
     img = Image.new("RGB", size, BG)
     rows = effective_rows(data.get("layout"), portrait)
     data["_banners"] = banners_of(data)               # queda de rede / avisos temporários
-    if data["_banners"]:
+    if data["_banners"] or data.get("ha_notices"):    # ... ou notificações/atualizações do HA
         rows = with_notices(rows)
     # aviso e bolinhas de página vão no primeiro relógio; sem relógio, num canto da tela
     extras = {"warning": data.get("warning"), "page": data.get("page")}
