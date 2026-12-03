@@ -1,5 +1,18 @@
 # Mudanças
 
+## 0.24.0 — 03/12/2026
+
+- **Previsão de cara nova:** o "agora" grande de cima virou uma coluna estreita à esquerda com
+  Agora, Quarto e Fora empilhados, em letra grande. Fora usa a casinha com termômetro (a mesma do
+  dashboard) e o quarto, uma cama. A temperatura e a umidade se revezam a cada 5 s (Fora não tem
+  umidade e fica na temperatura).
+- **Próximos dias ↔ próximas 24 h:** à direita, o bloco alterna a cada 15 s entre os dias (ícone,
+  máxima/mínima e chuva) e as próximas 24 h (curva da temperatura com ícone e valor a cada 2–6 h,
+  barrinhas da chance de chuva e um risquinho na meia-noite). Duas bolinhas mostram qual está na
+  tela. A previsão por hora vem da mesma entidade da previsão por dia (ex.: Google Weather); se
+  ela não tiver, da entidade de máxima/mínima.
+- No editor (cartão "Clima lá fora"): os dois tempos (0 desliga o revezamento).
+
 ## 0.23.0 — 03/12/2026
 
 - **Versículo do dia revezando com um bloco** (padrão: Energia): 10 s do bloco, depois 20 s do

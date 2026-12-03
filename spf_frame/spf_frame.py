@@ -76,6 +76,8 @@ DEFAULTS = {
     "radar": {},                   # bloco Chuva (preenchido com DEFAULT_RADAR abaixo)
     "daily_entity": "",            # bloco Previsão: previsão por dia (vazio = weather_entity)
     "forecast_rooms": True,        # bloco Previsão mostra os cômodos (quarto/umidade/externa)
+    "forecast_alt": 15,            # bloco Previsão: s de cada vista (dias ↔ próximas 24 h); 0 = só dias
+    "forecast_hum_alt": 5,         # bloco Previsão: s de cada (temperatura ↔ umidade); 0 = só temp.
 }
 MAX_SENSORS = 8
 MAX_PEOPLE = 12                    # pessoas: {name, entity} — person.* ou device_tracker.*
@@ -361,7 +363,8 @@ PAGE_KEYS = ("weather_entity", "forecast_entity", "power_entity", "energy_today_
              "agenda_days",
              "agenda_hide", "agenda_mode", "agenda_alt", "todo_lists", "layout", "clock_style",
              "sensors",
-             "radar", "daily_entity", "forecast_rooms", "people_only_home", "agenda_show")
+             "radar", "daily_entity", "forecast_rooms", "forecast_alt", "forecast_hum_alt",
+             "people_only_home", "agenda_show")
 MAX_PAGES = 3
 DEFAULTS["extra_pages"] = []      # páginas 2 e 3 (a página 1 são as chaves do topo)
 
@@ -503,7 +506,8 @@ def normalize(raw, base):
                         and "." in s(x.get("entity"))][:MAX_SENSORS]
     if isinstance(raw.get("radar"), dict):
         o["radar"] = _norm_radar(raw["radar"], o.get("radar") or DEFAULT_RADAR)
-    for k, lo, hi in (("agenda_days", 1, 31), ("interval", 2, 600), ("agenda_alt", 5, 600)):
+    for k, lo, hi in (("agenda_days", 1, 31), ("interval", 2, 600), ("agenda_alt", 5, 600),
+                      ("forecast_alt", 0, 600), ("forecast_hum_alt", 0, 600)):
         if k in raw:
             try:
                 o[k] = max(lo, min(hi, int(raw[k])))
@@ -986,6 +990,11 @@ class Collector:
             except Exception as e:  # noqa: BLE001
                 log(f"Previsão por dia indisponível: {e!r}")
                 self.daily = []
+            try:
+                self._refresh_hourly(o)
+            except Exception as e:  # noqa: BLE001
+                log(f"Previsão por hora indisponível: {e!r}")
+                self.hourly = []
             self.daily_at = t
         if "weather" not in page_blocks(o):
             self.forecast = None
@@ -1149,6 +1158,39 @@ class Collector:
                              "mm": d.get("precipitation"), "prob": d.get("precipitation_probability")})
         self.daily = days
 
+    def _refresh_hourly(self, o):
+        """Próximas 24 h do bloco Previsão: a fonte da previsão por dia; se ela não tiver por
+        hora (nem toda integração tem), a `forecast_entity`."""
+        self.hourly = []
+        if not o.get("forecast_alt"):
+            return
+        now = datetime.now().astimezone()
+        ents = [o.get("daily_entity") or o.get("forecast_entity") or o["weather_entity"],
+                o.get("forecast_entity") or o["weather_entity"]]
+        for ent in dict.fromkeys(ents):
+            try:
+                rows = self.ha.hourly_forecast(ent)
+            except Exception as e:  # noqa: BLE001
+                log(f"Previsão por hora de {ent} indisponível: {e!r}")
+                continue
+            out = []
+            for h in rows:
+                try:
+                    dt = datetime.fromisoformat(h["datetime"]).astimezone()
+                except (KeyError, ValueError):
+                    continue
+                if dt > now - timedelta(minutes=30) and h.get("temperature") is not None:
+                    out.append({"dt": dt.replace(tzinfo=None), "condition": h.get("condition"),
+                                "temp": h.get("temperature"),
+                                "prob": h.get("precipitation_probability"),
+                                "mm": h.get("precipitation")})
+            if len(out) >= 6:
+                self.hourly = out[:24]
+                if getattr(self, "_hourly_src", None) != ent:
+                    log(f"Previsão por hora: {ent} ({len(out)} horas)")
+                    self._hourly_src = ent
+                return
+
     def _refresh_forecast(self, o):
         ent = o.get("forecast_entity") or o["weather_entity"]
         today = datetime.now().date()
@@ -1184,7 +1226,10 @@ class Collector:
                              for r in o["rooms"]]
         if "forecast" in blocks:
             data["forecast"] = {"current": data.get("weather"), "days": getattr(self, "daily", []),
-                                "rooms": data["rooms"] if o.get("forecast_rooms") else []}
+                                "hours": getattr(self, "hourly", []),
+                                "rooms": data["rooms"] if o.get("forecast_rooms") else [],
+                                "alt": o.get("forecast_alt", 15),
+                                "hum_alt": o.get("forecast_hum_alt", 5)}
         people = []
         nick = {p["entity"]: p.get("name", "") for p in o["people"]}
         for pid in self.people_ids:
@@ -1565,6 +1610,8 @@ class Dashboard(threading.Thread):
                 a, b = vc
                 ph = time.time() % (a + b)
                 nxt = min(nxt, (a - ph if ph < a else a + b - ph) + 0.05)
+            for a in getattr(self, "_fc_alts", ()):     # Previsão: dias ↔ 24 h, temp ↔ umidade
+                nxt = min(nxt, a - (time.time() % a) + 0.05)
             if getattr(self, "_blink", False):
                 nxt = min(nxt, 1 - (time.time() % 1) + 0.02)
             return nxt
@@ -1645,6 +1692,10 @@ class Dashboard(threading.Thread):
             vv = data.get("verse") if screen_on else None
             self._verse_cycle = ((max(2, int(vv.get("other_s") or 10)), max(2, int(vv.get("show_s") or 20)))
                                  if vv else None)
+            fc = data.get("forecast") if screen_on else None
+            self._fc_alts = [a for a in (render.forecast_alts(fc) if fc and "forecast" in
+                                         render.blocks_in(data.get("layout"), str(o.get(
+                                             "orientation", "")).startswith("portrait")) else ())]
             self._wait(o["interval"], started, max(n, 2) if cycling else n)
 
 

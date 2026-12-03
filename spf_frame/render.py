@@ -917,143 +917,207 @@ def _rooms_footer(draw, x, right, y, rooms):
         x += 14
 
 
+FC_LINE = (44, 50, 62)
+ICON_BED = 0xF02E3            # bed (cômodo)
+ICON_HOME_T_OUT = 0xF0F55     # home-thermometer-outline (externa/fora)
+ICON_DROP = 0xF058C           # water
+OUT_WORDS = ("extern", "fora", "quintal", "varanda", "rua", "jardim", "out")
+
+
+def forecast_alts(fc):
+    """Ritmos (s) das trocas do bloco Previsão, para o redesenho acontecer na hora certa."""
+    fc = fc or {}
+    out = []
+    if fc.get("alt") and len(fc.get("hours") or []) >= 6 and fc.get("days"):
+        out.append(max(2, int(fc["alt"])))
+    hums = [fc.get("current") or {}] + list(fc.get("rooms") or [])
+    if fc.get("hum_alt") and any(r.get("humidity") is not None for r in hums):
+        out.append(max(1, int(fc["hum_alt"])))
+    return out
+
+
+def _fc_phase(alt, t=None):
+    """0/1 alternando a cada `alt` s, alinhado ao relógio."""
+    if not alt:
+        return 0
+    return int((time.time() if t is None else t) // max(1, int(alt))) % 2
+
+
+def _room_icon(name):
+    n = (name or "").lower()
+    return (ICON_HOME_T_OUT, GREEN) if any(w in n for w in OUT_WORDS) else (ICON_BED, ACCENT)
+
+
+def _short_room(name):
+    """"Meu quarto" → "Quarto" (a coluna é estreita)."""
+    words = (name or "").split()
+    return words[-1][:1].upper() + words[-1][1:] if words else ""
+
+
+def _fc_days(draw, box, days, now):
+    """Vista "próximos dias": dia, ícone, máx/mín (gráfico se houver altura) e chuva."""
+    x0, y0, x1, y1 = box
+    n = max(1, min(len(days), 7, int(x1 - x0) // 56))
+    days = days[:n]
+    col = (x1 - x0) / n
+    xs = [x0 + col * (k + .5) for k in range(n)]
+    today = now.date()
+    f_day, f_t = font(15, "condbold"), font(15, "bold")
+    for k, d in enumerate(days):
+        lab = _day_short(d["date"], today)
+        draw.text((xs[k], y0), lab, font=f_day, fill=ACCENT if lab == "Hoje" else MUTED, anchor="mt")
+        ic = CONDICOES.get(d.get("condition"), ("", 0xF05D6))[1]
+        draw.text((xs[k], y0 + 17), chr(ic), font=font(24, "icon"), fill=AMBER, anchor="mt")
+    rain_h = 30
+    c_top, c_bot = y0 + 46, y1 - rain_h
+    his = [d.get("high") for d in days]
+    los = [d.get("low") for d in days]
+    vals = [v for v in his + los if v is not None]
+    if c_bot - c_top >= 58 and vals:              # gráfico: máx (âmbar) e mín (azul)
+        lo_v, hi_v = min(vals), max(vals)
+        if hi_v - lo_v < 4:
+            lo_v, hi_v = lo_v - 2, hi_v + 2
+        span = c_bot - c_top - 45
+        y_of = lambda v: c_bot - 27 - (v - lo_v) / (hi_v - lo_v) * span  # noqa: E731
+        for series, color, above in ((his, AMBER, True), (los, ACCENT, False)):
+            pts = [(xs[k], y_of(v), v) for k, v in enumerate(series) if v is not None]
+            if len(pts) > 1:
+                draw.line([(x, y) for x, y, _ in pts], fill=color, width=3, joint="curve")
+            for x, y, v in pts:
+                draw.ellipse([x - 3, y - 3, x + 3, y + 3], fill=color)
+                draw.text((x, y - 6 if above else y + 6), f"{num(v)}°", font=f_t,
+                          fill=TEXT if above else MUTED, anchor="mb" if above else "mt")
+    else:                                          # pouca altura: máx/mín em texto
+        for k, d in enumerate(days):
+            draw.text((xs[k], y0 + 46), f"{num(d.get('high'))}°", font=font(16, "bold"),
+                      fill=TEXT, anchor="rt")
+            draw.text((xs[k] + 1, y0 + 48), f"/{num(d.get('low'))}°", font=font(14, "cond"),
+                      fill=MUTED, anchor="lt")
+    for k, d in enumerate(days):
+        mm, pr = d.get("mm"), d.get("prob")
+        if mm is not None:
+            draw.text((xs[k], y1 - rain_h + 2), (num(mm, 1) if mm < 10 else num(mm)) + " mm",
+                      font=font(13, "condbold"), fill=ACCENT if mm >= 1 else DIM, anchor="mt")
+        if pr is not None:
+            draw.text((xs[k], y1 - rain_h + 17), f"{num(pr)}%", font=font(12, "cond"),
+                      fill=MUTED if pr >= 30 else DIM, anchor="mt")
+
+
+def _fc_hours(draw, box, hours, now):
+    """Vista "próximas 24 h": curva da temperatura (todas as horas), hora/ícone/temperatura a
+    cada 2–6 h (horas redondas) e barrinhas da chance de chuva embaixo."""
+    x0, y0, x1, y1 = box
+    hrs = [h for h in hours if h["dt"] >= now - timedelta(minutes=30)][:24]
+    if len(hrs) < 2:
+        draw.text((x0 + 8, y0 + 20), "sem previsão por hora", font=font(16), fill=DIM)
+        return
+    w, n = x1 - x0, len(hrs)
+    for step in (2, 3, 4, 6, 8):
+        if w / -(-n // step) >= 38:
+            break
+    labeled = [i for i in range(n) if hrs[i]["dt"].hour % step == 0]
+    if not labeled or labeled[0] >= step * 0.6:
+        labeled.insert(0, 0)
+    px = lambda i: x0 + 14 + (w - 28) * i / (n - 1)  # noqa: E731
+    temps = [h["temp"] for h in hrs]
+    lo_v, hi_v = min(temps), max(temps)
+    if hi_v - lo_v < 4:
+        lo_v, hi_v = lo_v - 2, hi_v + 2
+    tall = (y1 - 30) - (y0 + 56) >= 34
+    if tall:                      # temperatura escrita em cima de cada ponto marcado
+        c_top, c_bot = y0 + 56, y1 - 30
+    else:                         # baixo: temperatura numa linha e só a curva embaixo
+        c_top, c_bot = y0 + 62, y1 - 31
+        for i in labeled:
+            draw.text((px(i), y0 + 40), f"{num(temps[i])}°", font=font(15, "bold"), fill=TEXT,
+                      anchor="mt")
+    y_of = lambda v: c_bot - (v - lo_v) / (hi_v - lo_v) * max(1, c_bot - c_top)  # noqa: E731
+    bar_bot = y1 - 16
+    for i, h in enumerate(hrs):                    # chance de chuva
+        if h.get("prob"):
+            bh = 12 * min(100, h["prob"]) / 100
+            draw.rectangle([px(i) - 3, bar_bot - bh, px(i) + 3, bar_bot],
+                           fill=RAIN_BAR if h["prob"] < 50 else (50, 110, 190))
+    for i in range(1, n):                          # meia-noite: risquinho
+        if hrs[i]["dt"].hour == 0:
+            mx = (px(i - 1) + px(i)) / 2
+            draw.line([mx, y0 + 4, mx, bar_bot], fill=FC_LINE, width=1)
+    pts = [(px(i), y_of(t)) for i, t in enumerate(temps)]
+    draw.line(pts, fill=AMBER, width=3 if tall else 2, joint="curve")
+    r = 3 if tall else 2
+    for i in labeled:
+        h, x = hrs[i], px(i)
+        draw.text((x, y0), f"{h['dt'].hour}h", font=font(13, "condbold"), fill=MUTED, anchor="mt")
+        ic = CONDICOES.get(h.get("condition"), (None, None))[1]
+        if ic:
+            draw.text((x, y0 + 16), chr(ic), font=font(20, "icon"), fill=AMBER, anchor="mt")
+        draw.ellipse([x - r, pts[i][1] - r, x + r, pts[i][1] + r], fill=AMBER)
+        if tall:
+            draw.text((x, pts[i][1] - 6), f"{num(h['temp'])}°", font=font(14, "bold"), fill=TEXT,
+                      anchor="mb")
+        if h.get("prob") is not None:
+            draw.text((x, y1), f"{num(h['prob'])}%", font=font(12, "cond"),
+                      fill=MUTED if h["prob"] >= 30 else DIM, anchor="mb")
+
+
 def draw_forecast(draw, box, fc, now):
-    """Previsão detalhada: tempo de agora (+ cômodos, opcional) e um gráfico por dia com máx/mín,
-    ícone e chuva (barra em mm + chance %), no estilo do weather-chart-card."""
+    """Previsão: coluna estreita à esquerda com Agora + cômodos (temperatura e umidade se
+    revezam a cada `hum_alt` s) e, à direita, "próximos dias" ↔ "próximas 24 h" a cada `alt` s."""
     x0, y0, x1, y1 = box
     card(draw, *box)
     fc = fc or {}
     w, h = x1 - x0, y1 - y0
     cur = fc.get("current") or {}
-    days = fc.get("days") or []
-    rooms = fc.get("rooms") or []
-    # ---- agora: em cima (cartão estreito/alto) ou numa coluna à esquerda (cartão largo)
+    days, hours = fc.get("days") or [], fc.get("hours") or []
     label, icon = CONDICOES.get(cur.get("condition"), (cur.get("condition") or "–", 0xF05D6))
-    temp = f"{num(cur.get('temperature'))}°" if cur.get("temperature") is not None else "–"
-    parts = []
-    if cur.get("apparent") is not None:
-        parts.append(f"sensação {num(cur['apparent'])}°")
-    if cur.get("humidity") is not None:
-        parts.append(f"{num(cur['humidity'])}%")
-    fs, fb, ft = font(15, "cond"), font(18, "bold"), font(42, "bold")
-
-    def details(x, y, avail):
-        line = " · ".join(parts)
-        if draw.textlength(line, font=fs) > avail and cur.get("apparent") is not None:
-            line = line.replace("sensação ", "sens. ")
-        if draw.textlength(line, font=fs) > avail and len(parts) > 1:
-            line = parts[-1]
-        draw.text((x, y), fit(draw, line, fs, avail), font=fs, fill=MUTED)
-
-    def room_lines(x, y, right, max_rows):
-        f_n, f_t, f_h = font(15, "cond"), font(17, "bold"), font(14, "cond")
-        lines = []
-        for r in rooms[:max_rows]:
-            t = "–" if r.get("temperature") is None else f"{num(r['temperature'], 1)}°"
-            hu = "" if r.get("humidity") is None else f"{num(r['humidity'])}%"
-            lines.append((r["name"], t, hu))
-        if not lines:
-            return 0
-        hw = max([draw.textlength(hu, font=f_h) for _, _, hu in lines] or [0])
-        tw_ = max(draw.textlength(t, font=f_t) for _, t, _ in lines)
-        nw = min(130, max(draw.textlength(nm, font=f_n) for nm, _, _ in lines))
-        if x is None:                                  # alinhado à direita
-            x = right - (nw + 8 + tw_ + (8 + hw if hw else 0))
+    rows = [("Agora", icon, AMBER, cur.get("temperature"), cur.get("humidity"), 0)]
+    for r in fc.get("rooms") or []:
+        ic, icc = _room_icon(r.get("name"))
+        nm = "Fora" if ic == ICON_HOME_T_OUT else _short_room(r.get("name"))
+        rows.append((nm, ic, icc, r.get("temperature"), r.get("humidity"), 1))
+    rows = rows[:max(1, (h - 12) // 52)]
+    hum = _fc_phase(fc.get("hum_alt")) == 1
+    # coluna da esquerda
+    lw = 100 if w >= 400 else 86
+    big = font(24 if w >= 400 else 22, "bold")
+    rh = (h - 12) / len(rows)
+    oy = (rh - 58) / 2 if rh > 64 else 0          # poucas linhas num cartão alto: centraliza
+    for k, (nm, ic, icc, t, hu, dec) in enumerate(rows):
+        ry = y0 + 6 + k * rh
+        if k:
+            draw.line([x0 + 10, ry, x0 + lw - 8, ry], fill=FC_LINE, width=1)
+        ry += oy
+        draw.text((x0 + 10, ry + 7), chr(ic), font=font(18, "icon"), fill=icc)
+        draw.text((x0 + 32, ry + 9), fit(draw, nm, font(14, "cond"), lw - 38), font=font(14, "cond"),
+                  fill=MUTED)
+        if hum and hu is not None:
+            draw.text((x0 + 10, ry + 34), chr(ICON_DROP), font=font(17, "icon"), fill=ACCENT)
+            draw.text((x0 + 28, ry + 28), f"{num(hu)}%", font=big, fill=ACCENT)
         else:
-            nw = min(nw, right - x - tw_ - hw - 16)
-        for k, (nm, t, hu) in enumerate(lines):
-            yy = y + k * 24
-            draw.text((x, yy + 2), fit(draw, nm, f_n, nw), font=f_n, fill=MUTED)
-            draw.text((x + nw + 8, yy), t, font=f_t, fill=TEXT)
-            if hu:
-                draw.text((right - draw.textlength(hu, font=f_h), yy + 3), hu, font=f_h, fill=ACCENT)
-        return right - x
-
-    side = w >= 600
-    if side:
-        lw = 236
-        draw.text((x0 + 12, y0 + 8), chr(icon), font=font(52, "icon"), fill=AMBER)
-        draw.text((x0 + 72, y0 + 8), temp, font=ft, fill=TEXT)
-        draw.text((x0 + 18, y0 + 66), fit(draw, label, fb, lw - 30), font=fb, fill=TEXT)
-        details(x0 + 18, y0 + 90, lw - 30)
-        if rooms:
-            room_lines(x0 + 18, y0 + 120, x0 + lw - 8, max(1, (h - 126) // 24))
-        draw.line([x0 + lw, y0 + 14, x0 + lw, y1 - 14], fill=(44, 50, 62), width=1)
-        dx0, dx1, head_h = x0 + lw + 8, x1 - 8, 0
+            tt = "–" if t is None else f"{num(t, dec)}°"
+            draw.text((x0 + 10, ry + 28), fit(draw, tt, big, lw - 16), font=big, fill=TEXT)
+    draw.line([x0 + lw, y0 + 12, x0 + lw, y1 - 12], fill=FC_LINE, width=1)
+    # direita: dias ↔ 24 h
+    rx0 = x0 + lw + 6
+    can_cycle = bool(fc.get("alt")) and len(hours) >= 6 and bool(days)
+    view = ("days", "hours")[_fc_phase(fc.get("alt"))] if can_cycle else (
+        "days" if days or not hours else "hours")
+    title = "PRÓXIMOS DIAS" if view == "days" else "PRÓXIMAS 24 H"
+    draw.text((rx0 + 6, y0 + 9), title, font=font(13, "condbold"), fill=MUTED)
+    if can_cycle:
+        _dots(draw, (0 if view == "days" else 1, 2), x1 - 14, y0 + 17)
+    top, bot = y0 + 32, y1 - 8
+    if bot - top > 200:                            # cartão muito alto: bloco centralizado
+        top += (bot - top - 200) // 2
+        bot = top + 200
+    content = (rx0, top, x1 - 6, bot)
+    if view == "days":
+        if days:
+            _fc_days(draw, content, days, now)
+        else:
+            draw.text((rx0 + 8, top + 14), "sem previsão por dia", font=font(16), fill=DIM)
     else:
-        head_h = 64 if h >= 150 else 0
-        dx0, dx1 = x0 + 8, x1 - 8
-        if head_h:
-            draw.text((x0 + 12, y0 + 6), chr(icon), font=font(52, "icon"), fill=AMBER)
-            draw.text((x0 + 72, y0 + 6), temp, font=ft, fill=TEXT)
-            tx = x0 + 72 + draw.textlength(temp, font=ft) + 12
-            rw = room_lines(None, y0 + 12, x1 - 14, 2) + 16 if rooms and w >= 380 else 0
-            avail = x1 - 14 - rw - tx
-            if avail > 60:
-                draw.text((tx, y0 + 12), fit(draw, label, fb, avail), font=fb, fill=TEXT)
-                details(tx, y0 + 36, avail)
-        if rooms and not (head_h and w >= 380):       # sem espaço em cima: cômodos no rodapé
-            _rooms_footer(draw, x0 + 14, x1 - 14, y1 - 26, rooms)
-            y1 -= 24
-    if not days:
-        draw.text((dx0 + 8, y0 + head_h + 14), "sem previsão por dia", font=font(17), fill=DIM)
-        return
-    # ---- dias
-    top = y0 + head_h + (6 if head_h else 10)
-    # cartão muito alto (ex.: Tarefas escondidas): gráfico com no máx. 150 px, bloco centralizado
-    block_max = 46 + 150 + 30 + 8
-    if y1 - top > block_max + 20:
-        top += (y1 - top - block_max) // 2
-        y1 = top + block_max
-    n = max(1, min(len(days), 7, int(dx1 - dx0) // 60))
-    days = days[:n]
-    col = (dx1 - dx0) / n
-    today = now.date()
-    f_day, f_t, f_mm, f_pr = font(15, "condbold"), font(15, "bold"), font(13, "condbold"), font(12, "cond")
-    xs = [dx0 + col * (k + 0.5) for k in range(n)]
-    for k, d in enumerate(days):
-        lab = _day_short(d["date"], today)
-        draw.text((xs[k], top), lab, font=f_day, fill=ACCENT if lab == "Hoje" else MUTED, anchor="mt")
-        ic = CONDICOES.get(d.get("condition"), ("", 0xF05D6))[1]
-        draw.text((xs[k], top + 18), chr(ic), font=font(24, "icon"), fill=AMBER, anchor="mt")
-    rain_h = 30                      # linha de baixo: mm e %
-    c_top, c_bot = top + 46, y1 - 8 - rain_h
-    if c_bot - c_top >= 46:          # gráfico: linhas de máx/mín sobre barras de chuva
-        his = [d.get("high") for d in days]
-        los = [d.get("low") for d in days]
-        vals = [v for v in his + los if v is not None]
-        lo_v, hi_v = (min(vals), max(vals)) if vals else (0, 1)
-        if hi_v - lo_v < 4:
-            lo_v, hi_v = lo_v - 2, hi_v + 2
-        y_of = lambda v: c_bot - 20 - (v - lo_v) / (hi_v - lo_v) * (c_bot - c_top - 38)  # noqa: E731
-        mm_max = max([d.get("mm") or 0 for d in days] + [10])
-        for k, d in enumerate(days):                     # barras de chuva (fundo do gráfico)
-            mm = d.get("mm") or 0
-            if mm > 0.05:
-                bh = max(3, int((c_bot - c_top) * 0.5 * mm / mm_max))
-                bw = max(6, int(col * 0.42))
-                draw.rounded_rectangle([xs[k] - bw / 2, c_bot - bh, xs[k] + bw / 2, c_bot],
-                                       radius=3, fill=RAIN_BAR)
-        for series, color, above in ((his, AMBER, True), (los, ACCENT, False)):
-            pts = [(xs[k], y_of(v)) for k, v in enumerate(series) if v is not None]
-            if len(pts) > 1:
-                draw.line(pts, fill=color, width=3, joint="curve")
-            for (px, py), v in zip(pts, [v for v in series if v is not None]):
-                draw.ellipse([px - 3, py - 3, px + 3, py + 3], fill=color)
-                draw.text((px, py - 6 if above else py + 6), f"{num(v)}°", font=f_t,
-                          fill=TEXT if above else MUTED, anchor="mb" if above else "mt")
-    else:                            # pouca altura: máx/mín em texto
-        for k, d in enumerate(days):
-            t = f"{num(d.get('high'))}°/{num(d.get('low'))}°"
-            draw.text((xs[k], top + 48), t, font=font(14, "condbold"), fill=TEXT, anchor="mt")
-    for k, d in enumerate(days):     # chuva: mm e chance
-        mm, pr = d.get("mm"), d.get("prob")
-        if mm is not None:
-            draw.text((xs[k], y1 - 8 - rain_h + 2), (num(mm, 1) if mm < 10 else num(mm)) + " mm",
-                      font=f_mm, fill=ACCENT if mm >= 1 else DIM, anchor="mt")
-        if pr is not None:
-            draw.text((xs[k], y1 - 8 - rain_h + 17), f"{num(pr)}%", font=f_pr,
-                      fill=MUTED if pr >= 30 else DIM, anchor="mt")
+        _fc_hours(draw, content, hours, now)
 
 
 ICON_RAIN = 0xF0596       # weather-pouring

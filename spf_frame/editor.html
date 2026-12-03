@@ -168,10 +168,18 @@
     <div class="checks">
       <label><input type="checkbox" data-key="forecast_rooms"><span>Mostrar os cômodos (cartão Em casa) no bloco Previsão</span></label>
     </div>
-    <p class="hint">O bloco "Previsão" mostra o tempo de agora e, por dia, ícone, máxima/mínima em gráfico e
-      chuva (mm e chance %), como o weather-chart-card. O "Clima" continua existindo, mais compacto.
-      Com a opção acima, quarto, umidade e externa aparecem dentro da Previsão (dá para tirar o cartão
-      Em casa e ganhar espaço).</p>
+    <div class="grid3" style="margin-top:12px">
+      <label class="f"><span>Dias ↔ próximas 24 h a cada (s; 0 = só dias)</span>
+        <input type="number" min="0" max="600" data-key="forecast_alt"></label>
+      <label class="f"><span>Temperatura ↔ umidade a cada (s; 0 = só temperatura)</span>
+        <input type="number" min="0" max="600" data-key="forecast_hum_alt"></label>
+    </div>
+    <p class="hint">O bloco "Previsão" tem uma coluna estreita à esquerda (agora e os cômodos, com a
+      temperatura e a umidade se revezando) e, à direita, os próximos dias (ícone, máxima/mínima e
+      chuva em mm e %) alternando com as próximas 24 h (curva da temperatura e chance de chuva).
+      A previsão por hora vem da mesma entidade da previsão por dia; se ela não tiver, da de
+      máxima/mínima. Cômodo com "extern"/"fora" no nome ganha a casinha com termômetro; os outros,
+      a cama. Com a opção acima ligada, dá para tirar o cartão Em casa e ganhar espaço.</p>
   </section>
 
   <section class="card">
@@ -585,11 +593,11 @@ function fillDatalists() {
 const PAGE_KEYS = ["weather_entity", "forecast_entity", "power_entity", "energy_today_entity",
   "tariff_entity", "room_energy_entity", "devices", "rooms", "people", "calendars", "agenda_days", "agenda_hide",
   "agenda_mode", "agenda_alt", "todo_lists", "layout", "clock_style", "sensors", "radar", "daily_entity",
-  "forecast_rooms", "people_only_home", "agenda_show"];
+  "forecast_rooms", "forecast_alt", "forecast_hum_alt", "people_only_home", "agenda_show"];
 const MAX_PAGES = 3;
 
 // ---- disposição (igual ao render.py: BLOCK_TYPES, DEFAULT_LAYOUTS, MAX_PER_ROW, MAX_ROWS)
-const BLOCKS = { clock: "Relógio", weather: "Clima", forecast: "Previsão (dias)", energy: "Energia",
+const BLOCKS = { clock: "Relógio", weather: "Clima", forecast: "Previsão", energy: "Energia",
                  rooms: "Em casa",
                  people: "Pessoas", agenda: "Agenda / Tarefas", sensors: "Sensores",
                  radar: "Chuva (radar)", notices: "Avisos (faixa)",
