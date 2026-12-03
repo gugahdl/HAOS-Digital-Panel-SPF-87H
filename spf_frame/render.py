@@ -704,14 +704,21 @@ def _ago(since, now):
 
 
 def internet_view(net, now):
-    """O que o bloco Internet mostra: status, cor, detalhe, ping e nota."""
+    """O que o bloco Internet mostra: status, cor, detalhe, ping (= tempo total) e nota."""
     net = net or {}
     online, ping = net.get("online"), net.get("ping")
     ago = _ago(net.get("since"), now)
+    hops = net.get("hops") or []
     if online is False:
+        down = [hp["name"] for hp in hops if not hp.get("ok")]
+        if down:                                       # o primeiro trecho que não responde
+            why = f"falha em casa: {down[0]}"
+        elif hops:
+            why = "casa ok, problema na operadora"
+        else:
+            why = f"fora há {ago}" if ago else ""
         return {"status": "Sem internet", "color": RED, "icon": ICON_WEB_OFF,
-                "detail": f"fora há {ago}" if ago else "", "ping": None,
-                "grade": ("", DIM)}
+                "detail": why, "ping": None, "grade": ("", DIM)}
     grade = ping_grade(ping)
     if online is None and ping is None:
         return {"status": "Sem leitura", "color": DIM, "icon": ICON_WEB,
@@ -726,41 +733,123 @@ def _ping_txt(ms):
     return "–" if ms is None else num(ms, 0 if ms >= 10 else 1)
 
 
+# trecho de casa (Deco, switch...): vermelho só se não responde; ms alto num aparelho de rede
+# costuma ser a CPU de gerenciamento dele respondendo devagar, não atraso no tráfego
+HOP_SLOW_MS = 150
+
+
+def _hop_color(hp):
+    if not hp.get("ok"):
+        return RED
+    return AMBER if (hp.get("ms") or 0) > HOP_SLOW_MS else GREEN
+
+
+def _internet_line(draw, x0, x1, cy, v):
+    """Linha principal: ícone, status, detalhe ... tempo total (ping) e nota à direita."""
+    f_st, f_det = font(18, "bold"), font(15, "cond")
+    f_ping, f_ms, f_gr = font(20, "bold"), font(15, "cond"), font(16, "bold")
+    draw.text((x0 + 14, cy - 11), chr(v["icon"]), font=font(22, "icon"), fill=v["color"])
+    x = x0 + 44
+    right = x1 - 14
+    if v["ping"] is not None:                          # direita: "ping 14 ms  Ótima"
+        gt, gc = v["grade"]
+        gw = draw.textlength(gt, font=f_gr)
+        draw.text((right - gw, cy - 10), gt, font=f_gr, fill=gc)
+        right -= gw + 12
+        mw = draw.textlength("ms", font=f_ms)
+        draw.text((right - mw, cy - 8), "ms", font=f_ms, fill=MUTED)
+        right -= mw + 4
+        pt = _ping_txt(v["ping"])
+        pw = draw.textlength(pt, font=f_ping)
+        draw.text((right - pw, cy - 12), pt, font=f_ping, fill=TEXT)
+        right -= pw + 8
+        lw = draw.textlength("ping", font=f_ms)
+        if right - lw - 16 > x + 120:
+            draw.text((right - lw, cy - 8), "ping", font=f_ms, fill=MUTED)
+            right -= lw + 16
+    st = fit(draw, v["status"], f_st, right - x)
+    draw.text((x, cy - 11), st, font=f_st, fill=RED if v["color"] == RED else TEXT)
+    x += draw.textlength(st, font=f_st) + 10
+    if v["detail"] and right - x > 60:
+        draw.text((x, cy - 8), fit(draw, v["detail"], f_det, right - x), font=f_det, fill=MUTED)
+
+
+def _hops_line(draw, x0, x1, y, hops, v):
+    """Caminho da conexão: ● Deco 1,4 ms ── ● Switch 25 ms ── ● Internet."""
+    segs = [(hp["name"], "fora" if not hp.get("ok") else f"{_ping_txt(hp.get('ms'))} ms",
+             _hop_color(hp)) for hp in hops]
+    segs.append(("Internet", "", v["color"]))
+    avail = x1 - x0 - 28
+    for size, short in ((15, False), (14, False), (14, True), (13, True)):
+        f = font(size, "cond")
+        texts = [(n if not short else n[:8]) + (f" {t}" if t else "") for n, t, _ in segs]
+        tw = sum(16 + draw.textlength(t, font=f) for t in texts)
+        gap = (avail - tw) / max(1, len(segs) - 1)
+        if gap >= 18:
+            break
+    x = x0 + 14
+    for i, ((_, _, col), t) in enumerate(zip(segs, texts)):
+        draw.ellipse([x, y + 3, x + 10, y + 13], fill=col)
+        draw.text((x + 16, y), t, font=f, fill=TEXT)
+        x += 16 + draw.textlength(t, font=f)
+        if i < len(segs) - 1:
+            if gap >= 18:
+                draw.line([x + 6, y + 8, x + gap - 6, y + 8], fill=DIM, width=2)
+            x += max(gap, 8)
+
+
+def _speed_txt(v):
+    if v is None:
+        return "–"
+    return num(v, 0 if v >= 10 else 1)
+
+
+def _speed_line(draw, x0, x1, y, sp, now):
+    """Último teste de velocidade: ↓ 312 Mbit/s   ↑ 98 Mbit/s ... há 2 h."""
+    f_v, f_u, f_a = font(18, "bold"), font(14, "cond"), font(18, "bold")
+    unit = sp.get("unit") or "Mbit/s"
+    x = x0 + 16
+    for arrow, val in (("↓", sp.get("down")), ("↑", sp.get("up"))):
+        if val is None and arrow == "↑" and sp.get("up_missing"):
+            continue
+        draw.text((x, y - 1), arrow, font=f_a, fill=ACCENT)
+        x += draw.textlength(arrow, font=f_a) + 4
+        t = _speed_txt(val)
+        draw.text((x, y - 1), t, font=f_v, fill=TEXT)
+        x += draw.textlength(t, font=f_v) + 4
+        draw.text((x, y + 3), unit, font=f_u, fill=MUTED)
+        x += draw.textlength(unit, font=f_u) + 18
+    ago = _ago(sp.get("at"), now)
+    if ago:
+        t = f"teste há {ago}"
+        tw = draw.textlength(t, font=f_u)
+        if x1 - 14 - tw > x:
+            draw.text((x1 - 14 - tw, y + 3), t, font=f_u, fill=DIM)
+
+
 def draw_internet(draw, box, net, now):
     x0, y0, x1, y1 = box
     card(draw, *box)
     w, h = x1 - x0, y1 - y0
     v = internet_view(net, now)
-    f_st, f_det = font(18, "bold"), font(15, "cond")
-    f_ping, f_ms, f_gr = font(20, "bold"), font(15, "cond"), font(16, "bold")
-    if h < 76:                                        # faixa fina: tudo numa linha
-        cy = y0 + h // 2
-        draw.text((x0 + 14, cy - 11), chr(v["icon"]), font=font(22, "icon"), fill=v["color"])
-        x = x0 + 44
-        right = x1 - 14
-        if v["ping"] is not None:                      # direita: "14 ms  Ótima"
-            gt, gc = v["grade"]
-            gw = draw.textlength(gt, font=f_gr)
-            draw.text((right - gw, cy - 10), gt, font=f_gr, fill=gc)
-            right -= gw + 12
-            mw = draw.textlength("ms", font=f_ms)
-            draw.text((right - mw, cy - 8), "ms", font=f_ms, fill=MUTED)
-            right -= mw + 4
-            pt = _ping_txt(v["ping"])
-            pw = draw.textlength(pt, font=f_ping)
-            draw.text((right - pw, cy - 12), pt, font=f_ping, fill=TEXT)
-            right -= pw + 8
-            lw = draw.textlength("ping", font=f_ms)
-            if right - lw - 16 > x + 120:
-                draw.text((right - lw, cy - 8), "ping", font=f_ms, fill=MUTED)
-                right -= lw + 16
-        st = fit(draw, v["status"], f_st, right - x)
-        draw.text((x, cy - 11), st, font=f_st, fill=TEXT if v["color"] != RED else RED)
-        x += draw.textlength(st, font=f_st) + 10
-        if v["detail"] and right - x > 60:
-            draw.text((x, cy - 8), fit(draw, v["detail"], f_det, right - x), font=f_det, fill=MUTED)
+    hops = (net or {}).get("hops") or []
+    speed = (net or {}).get("speed")
+    if speed and v["status"] == "Sem internet":
+        speed = None                                   # velocidade antiga confunde na queda
+    f_det, f_ms, f_gr = font(15, "cond"), font(15, "cond"), font(16, "bold")
+    extra = [k for k, on in (("speed", speed), ("hops", hops)) if on]
+    if h < 100 + 30 * len(extra) or w >= 300:         # faixa: status + linhas extras que couberem
+        extra = extra[:max(0, (h - 46) // 28)]
+        step = (h - 46) / len(extra) if extra else 0
+        _internet_line(draw, x0, x1, y0 + 23 if extra else y0 + h // 2, v)
+        for i, k in enumerate(extra):
+            y = int(y0 + 46 + step * i + (step - 18) / 2)
+            if k == "speed":
+                _speed_line(draw, x0, x1, y, speed, now)
+            else:
+                _hops_line(draw, x0, x1, y, hops, v)
         return
-    # cartão: cabeçalho, status grande, ping com nota
+    # cartão: cabeçalho, status grande, ping com nota, caminho embaixo
     header(draw, x0 + 16, y0 + 14, ICON_WEB, "INTERNET")
     top = y0 + 46
     r = 7
@@ -784,7 +873,9 @@ def draw_internet(draw, box, net, now):
         gw = draw.textlength(gt, font=f_gr)
         if px + 30 + gw <= x1 - 16:
             draw.text((x1 - 16 - gw, y + 2), gt, font=f_gr, fill=gc)
-
+        y += 34
+    if hops and y + 22 <= y1 - 6:
+        _hops_line(draw, x0, x1, y1 - 30, hops, v)
 
 RAIN_BAR = (34, 78, 128)
 
@@ -1300,6 +1391,10 @@ def _pref(block, w, portrait, data):
         return PREF_H["weather"][portrait]
     if block == "sensors":
         return _sensor_pref(w, len(data.get("sensors") or []) or 1)
+    if block == "internet":
+        net = data.get("internet") or {}
+        speed = net.get("speed") and net.get("online") is not False
+        return 46 + 28 * bool(net.get("hops")) + 28 * bool(speed)
     return PREF_H[block][portrait]
 
 
@@ -1357,6 +1452,12 @@ def blocks_in(layout, portrait):
 
 
 def _draw_block(d, block, box, data, now, extras, tile=None):
+    vv = data.get("verse") or {}
+    if block == (vv.get("with") or "energy") and vv.get("text"):
+        which, pager = verse_view(data)
+        if which == "verse":
+            draw_verse(d, box, vv, pager)
+            return
     if block == "notices":
         draw_notices(d, box, data, now)
     elif block == "radar":
@@ -1386,6 +1487,70 @@ def _draw_block(d, block, box, data, now, extras, tile=None):
             draw_agenda(d, box, data.get("events") or [], now)
         if pager:
             _dots(d, pager, box[2] - 16, box[1] + 23)
+
+
+ICON_BOOK = 0xF05DA      # book-open-page-variant
+
+
+def verse_view(data, t=None):
+    """Versículo do dia revezando com outro bloco: ("verse"|"other", bolinhas) ou (None, None).
+    Ciclo de other_s + show_s segundos alinhado ao relógio: primeiro o bloco, depois o versículo."""
+    v = data.get("verse")
+    if not v or not v.get("text"):
+        return None, None
+    a, b = max(2, int(v.get("other_s") or 10)), max(2, int(v.get("show_s") or 20))
+    ph = (time.time() if t is None else t) % (a + b)
+    return ("other", (0, 2)) if ph < a else ("verse", (1, 2))
+
+
+def _wrap(draw, text, fnt, max_w):
+    lines, cur = [], ""
+    for w in text.split():
+        t = f"{cur} {w}".strip()
+        if draw.textlength(t, font=fnt) <= max_w or not cur:
+            cur = t
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def draw_verse(draw, box, v, pager=None):
+    """Cartão "Versículo do dia": texto que encolhe até caber e a referência embaixo."""
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    w, h = x1 - x0, y1 - y0
+    text = (v.get("text") or "").strip()
+    text = text[:1].upper() + text[1:]
+    ref = v.get("ref") or ""
+    f_ref = font(15, "bold")
+    bottom = y1 - 34
+    # com cabeçalho enquanto a letra fica >= 16; texto longo: sem cabeçalho, letra maior
+    plans = [(True, s) for s in (22, 20, 19, 18, 17, 16)] + [(False, s) for s in (18, 17, 16, 15, 14, 13)]
+    for with_header, size in plans:
+        top = y0 + (44 if with_header else 12)
+        fnt = font(size, "cond" if size < 18 else "regular")
+        lh = int(size * 1.28)
+        lines = _wrap(draw, f"“{text}”", fnt, w - 32)
+        if len(lines) * lh <= bottom - top:
+            break
+    else:                                   # não coube nem pequeno: corta com reticências
+        lines = lines[:max(1, (bottom - top) // lh)]
+        lines[-1] = fit(draw, lines[-1] + "…", fnt, w - 32)
+    if with_header:
+        header(draw, x0 + 16, y0 + 14, ICON_BOOK, "VERSÍCULO DO DIA")
+    if pager:
+        _dots(draw, pager, x1 - 16, y0 + 23) if with_header else _dots(draw, pager, x0 + 72, y1 - 20)
+    y = top + max(0, (bottom - top - len(lines) * lh) // 2)
+    for ln in lines:
+        draw.text((x0 + 16, y), ln, font=fnt, fill=TEXT)
+        y += lh
+    if not with_header:                     # sem cabeçalho: ícone ao lado da referência
+        draw.text((x0 + 16, y1 - 30), chr(ICON_BOOK), font=font(18, "icon"), fill=ACCENT)
+    rw = draw.textlength(ref, font=f_ref)
+    draw.text((x1 - 16 - rw, y1 - 28), ref, font=f_ref, fill=ACCENT)
 
 
 def agenda_view(data, t=None):
@@ -1527,11 +1692,30 @@ if __name__ == "__main__":
                               "days": [{"date": today + timedelta(days=k), "condition": c, "high": a,
                                         "low": b, "mm": m, "prob": pr}
                                        for k, (c, a, b, m, pr) in enumerate(rows_)]}
-        sd["internet"] = {"online": True, "ping": 14.2, "configured": True,
+        hops = [{"name": "Switch", "ms": 24.7, "ok": True}, {"name": "Deco", "ms": 1.4, "ok": True}]
+        sd["internet"] = {"online": True, "ping": 14.9, "configured": True, "hops": hops,
                           "since": sd["now"] - timedelta(days=3, hours=2)}
         if "--offline" in args:
-            sd["internet"] = {"online": False, "ping": None, "configured": True,
+            sd["internet"] = {"online": False, "ping": None, "configured": True, "hops": hops,
                               "since": sd["now"] - timedelta(minutes=7)}
+        if "--speed" in args:
+            sd["internet"]["speed"] = {"down": 312.4, "up": 98.2, "unit": "Mbit/s",
+                                       "at": sd["now"] - timedelta(hours=2)}
+        if "--verse" in args:
+            sd["verse"] = {"text": "Porque Deus amou ao mundo de tal maneira que deu o seu Filho "
+                                   "unigênito, para que todo o que nele crê não pereça, mas tenha "
+                                   "a vida eterna.", "ref": "João 3:16", "with": "energy",
+                           "show_s": 20, "other_s": 10}
+            if "--verse-text" in args:
+                sd["verse"]["text"] = args[args.index("--verse-text") + 1]
+                sd["verse"]["ref"] = args[args.index("--verse-text") + 2]
+            if "--verse-now" in args:
+                sd["verse"]["other_s"], sd["verse"]["show_s"] = 2, 10 ** 9
+        if "--deco-off" in args:
+            hops[1]["ok"] = False
+            hops[1]["ms"] = None
+        if "--no-hops" in args:
+            sd["internet"]["hops"] = []
         if "--ping" in args:
             sd["internet"]["ping"] = float(args[args.index("--ping") + 1])
         if "--warn" in args:

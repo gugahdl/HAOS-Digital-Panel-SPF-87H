@@ -10,7 +10,7 @@ ADD https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/fonts/materialdesignicons-webf
 # nomes dos ícones ("mdi:coffee" → código), para os avisos e a faixa de informações
 ADD https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/css/materialdesignicons.css /app/mdi.css
 
-COPY render.py spf_frame.py radar.py editor.html /app/
+COPY render.py spf_frame.py radar.py editor.html versiculos.json /app/
 
 # Sem o /init do s6: ele limpa o ambiente e o SUPERVISOR_TOKEN/TZ não chegam
 # ao Python. Processo único, não precisa de supervisor de serviços.

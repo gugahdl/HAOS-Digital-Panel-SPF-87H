@@ -13,6 +13,7 @@
 import copy
 import ctypes.util
 import json
+import random
 import os
 import re
 import struct
@@ -95,7 +96,37 @@ DEFAULT_NET_ALERT = {"entity": "", "text": "SEM INTERNET"}
 DEFAULTS["net_alert"] = dict(DEFAULT_NET_ALERT)
 # bloco Internet: `entity` = online/offline (vazio = a mesma da queda de rede);
 # `ping` = sensor em ms (ou o binary_sensor do Ping, que tem o atributo round_trip_time_avg)
-DEFAULT_INTERNET = {"entity": "", "ping": ""}
+# `hops` = trechos de casa no caminho (até 3, na ordem: ex. switch, roteador), cada um um sensor
+# de ping; `download`/`upload` = sensores do último teste de velocidade (ex.: Speedtest)
+DEFAULT_INTERNET = {"entity": "", "ping": "", "hops": [], "download": "", "upload": ""}
+MAX_HOPS = 3
+# versículo do dia revezando com um bloco (padrão: Energia). Vem de uma entidade do HA (atributos
+# text/reference, ex.: integração Bible API); se ela não tiver texto, usa a lista offline versiculos.json
+DEFAULT_VERSE = {"enabled": False, "with": "energy", "show_s": 20, "other_s": 10,
+                 "entity": "sensor.verse_of_the_day"}
+DEFAULTS["verse"] = dict(DEFAULT_VERSE)
+VERSES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "versiculos.json")
+_VERSES = {}
+
+
+def verse_of_day(day=None):
+    """{"ref", "text", "translation"} do dia (o mesmo o dia todo; ordem embaralhada fixa)."""
+    if "list" not in _VERSES:
+        try:
+            d = json.load(open(VERSES_FILE, encoding="utf-8"))
+            _VERSES["list"], _VERSES["tr"] = d.get("verses") or [], d.get("translation") or ""
+        except (OSError, ValueError) as e:
+            log(f"Versículos indisponíveis: {e!r}")
+            _VERSES["list"], _VERSES["tr"] = [], ""
+        order = list(range(len(_VERSES["list"])))
+        random.Random(1607).shuffle(order)
+        _VERSES["order"] = order
+    lst = _VERSES["list"]
+    if not lst:
+        return None
+    day = day or datetime.now().date()
+    v = lst[_VERSES["order"][day.toordinal() % len(lst)]]
+    return {"ref": v.get("ref", ""), "text": v.get("text", ""), "translation": _VERSES["tr"]}
 DEFAULTS["internet"] = dict(DEFAULT_INTERNET)
 # bloco Tarefas/Agenda: "always" | "entity" (só enquanto a entidade indica presença + hold_min)
 DEFAULT_AGENDA_SHOW = {"mode": "always", "entity": "", "hold_min": 10}
@@ -420,8 +451,27 @@ def normalize(raw, base):
         na.update({k: s(raw["net_alert"].get(k)) for k in ("entity", "text") if k in raw["net_alert"]})
         na["text"] = na["text"] or DEFAULT_NET_ALERT["text"]
         o["net_alert"] = na
+    if isinstance(raw.get("verse"), dict):
+        rv = raw["verse"]
+        vs = dict(o.get("verse") or DEFAULT_VERSE)
+        if "enabled" in rv:
+            vs["enabled"] = bool(rv["enabled"])
+        if rv.get("with") in render.BLOCK_TYPES:
+            vs["with"] = rv["with"]
+        if "entity" in rv:
+            vs["entity"] = s(rv.get("entity"))
+        for k in ("show_s", "other_s"):
+            try:
+                vs[k] = max(3, min(600, int(rv.get(k, vs[k]))))
+            except (TypeError, ValueError):
+                pass
+        o["verse"] = vs
     if isinstance(raw.get("internet"), dict):
-        o["internet"] = {k: s(raw["internet"].get(k)) for k in DEFAULT_INTERNET}
+        ri = raw["internet"]
+        o["internet"] = {k: s(ri.get(k)) for k in ("entity", "ping", "download", "upload")}
+        o["internet"]["hops"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
+                                 for x in (ri.get("hops") or []) if isinstance(x, dict)
+                                 and "." in s(x.get("entity"))][:MAX_HOPS]
     if isinstance(raw.get("info_items"), list):
         o["info_items"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
                            for x in raw["info_items"]
@@ -744,8 +794,13 @@ def watched_entities(o, people_ids, todo_ids=()):
         ids |= {x.get("entity") for x in o.get("sensors") or []}
     if "notices" in blocks:
         ids |= {x.get("entity") for x in o.get("info_items") or []}
+    vs = o.get("verse") or {}
+    if vs.get("enabled") and vs.get("with", "energy") in blocks:
+        ids.add(vs.get("entity"))
     if "internet" in blocks:
-        ids |= set(internet_entities(o))
+        net = o.get("internet") or {}
+        ids |= set(internet_entities(o)) | {net.get("download"), net.get("upload")}
+        ids |= {x.get("entity") for x in net.get("hops") or []}
     if "radar" in blocks:                 # regra de mostrar/esconder o bloco Chuva
         rd = o.get("radar") or {}
         if rd.get("show") == "auto":
@@ -1184,6 +1239,11 @@ class Collector:
                     o.get("layout"), str(o.get("orientation", "")).startswith("portrait"), "radar")
                 data.pop("radar")
         self._net_alert(o, data)
+        vs = o.get("verse") or {}
+        if vs.get("enabled") and vs.get("with", "energy") in blocks:
+            v = self._verse_entity(vs.get("entity")) or verse_of_day()
+            if v:
+                data["verse"] = dict(v, **{k: vs.get(k) for k in ("with", "show_s", "other_s")})
         if "internet" in blocks:
             self._internet(o, data)
         if "agenda" in blocks:
@@ -1270,6 +1330,17 @@ class Collector:
                     seen = True
         return total if seen else None
 
+    def _verse_entity(self, ent):
+        """{"ref", "text"} dos atributos da entidade (text/reference), ou None."""
+        if not ent or "." not in ent:
+            return None
+        a = (self.ha.state(ent) or {}).get("attributes") or {}
+        text = re.sub(r"<[^>]+>", " ", str(a.get("text") or a.get("verse") or ""))
+        text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            return None
+        return {"ref": str(a.get("reference") or a.get("ref") or "").strip(), "text": text}
+
     def _internet(self, o, data):
         """Bloco Internet: online/offline (desde quando) e ping."""
         online_id, ping_id = internet_entities(o)
@@ -1279,9 +1350,36 @@ class Collector:
         pst = st if ping_id == online_id else (self.ha.state(ping_id) if ping_id else None)
         if pst is not None and "entity_id" not in pst:
             pst = dict(pst, entity_id=ping_id)
+        net = o.get("internet") or {}
+        hops = []
+        for x in net.get("hops") or []:
+            hs = self.ha.state(x["entity"])
+            hv = str((hs or {}).get("state", "")).lower()
+            if hs is not None and "entity_id" not in hs:
+                hs = dict(hs, entity_id=x["entity"])
+            ms = ping_ms(hs)
+            ok = hv not in ("", "unknown", "unavailable", "off") and (
+                ms is not None or x["entity"].startswith("binary_sensor."))
+            name = (x.get("name") or ((hs or {}).get("attributes") or {}).get("friendly_name")
+                    or x["entity"])
+            hops.append({"name": name, "ms": ms, "ok": ok})
+        speed = None
+        if net.get("download") or net.get("upload"):
+            ds = self.ha.state(net["download"]) if net.get("download") else None
+            us = self.ha.state(net["upload"]) if net.get("upload") else None
+            ref = ds or us or {}
+            at = None
+            try:
+                at = datetime.fromisoformat(ref.get("last_updated") or ref["last_changed"])
+                at = at.astimezone().replace(tzinfo=None)
+            except (KeyError, TypeError, ValueError):
+                pass
+            speed = {"down": fnum(ds), "up": fnum(us), "up_missing": not net.get("upload"),
+                     "unit": (ref.get("attributes") or {}).get("unit_of_measurement") or "Mbit/s",
+                     "at": at}
         data["internet"] = {"online": online, "since": _changed_at(st) if online is not None else None,
                             "ping": ping_ms(pst) if online is not False else None,
-                            "configured": bool(online_id or ping_id)}
+                            "configured": bool(online_id or ping_id), "hops": hops, "speed": speed}
 
     def _net_alert(self, o, data):
         """Faixa piscando quando a entidade de rede indica queda (nada configurado = nunca)."""
@@ -1462,6 +1560,11 @@ class Dashboard(threading.Thread):
         redesenha a cada virada de segundo (é o que faz a faixa piscar)."""
         def boundary():
             nxt = self._next_boundary(min_gap, n_pages, getattr(self, "_agenda_alt", 0))
+            vc = getattr(self, "_verse_cycle", None)
+            if vc:                                     # próxima troca bloco ↔ versículo
+                a, b = vc
+                ph = time.time() % (a + b)
+                nxt = min(nxt, (a - ph if ph < a else a + b - ph) + 0.05)
             if getattr(self, "_blink", False):
                 nxt = min(nxt, 1 - (time.time() % 1) + 0.02)
             return nxt
@@ -1538,6 +1641,10 @@ class Dashboard(threading.Thread):
                                 if screen_on and "agenda" in render.blocks_in(
                                     data.get("layout"), str(o.get("orientation", "")).startswith("portrait"))
                                 and render.agenda_view(data)[1] else 0)
+            # versículo revezando com um bloco: redesenha nas trocas (ciclo bloco + versículo)
+            vv = data.get("verse") if screen_on else None
+            self._verse_cycle = ((max(2, int(vv.get("other_s") or 10)), max(2, int(vv.get("show_s") or 20)))
+                                 if vv else None)
             self._wait(o["interval"], started, max(n, 2) if cycling else n)
 
 

@@ -1,5 +1,25 @@
 # Mudanças
 
+## 0.23.0 — 03/12/2026
+
+- **Versículo do dia revezando com um bloco** (padrão: Energia): 10 s do bloco, depois 20 s do
+  versículo, com duas bolinhas mostrando em qual lado está. Os tempos e o bloco mudam no editor
+  (card "Versículo do dia"); vem desligado.
+- O texto vem da entidade do HA (atributos `text` e `reference`, padrão `sensor.verse_of_the_day`).
+  Se ela estiver sem texto, o painel usa uma lista offline que vem com o add-on (um por dia).
+- O texto encolhe até caber no bloco; se ainda assim não couber, termina com reticências.
+
+## 0.22.0 — 02/12/2026
+
+- **Internet: caminho da conexão.** Embaixo do status aparecem os trechos de casa (ex.: Switch →
+  Deco → Internet), cada um com o seu ping. O trecho fica vermelho só quando o aparelho não
+  responde (ms alto num switch é o processador de gerenciamento dele, não atraso). Quando a
+  internet cai, o painel diz se a falha é em casa ("falha em casa: Deco") ou na operadora.
+- **Internet: velocidade do último teste.** Linha com ↓ download e ↑ upload (ex.: do Speedtest) e
+  há quanto tempo o teste rodou. O painel só lê o resultado; some enquanto a internet está fora.
+- O ping de cima é o tempo total (o caminho até a internet já passa pelos trechos de casa).
+- A faixa cresce sozinha: 1 linha (só status), 2 ou 3 linhas conforme o que estiver configurado.
+
 ## 0.21.0 — 02/12/2026
 
 - **Pressão com setinha de tendência:** um sensor de pressão na faixa de informações (bloco Avisos)
