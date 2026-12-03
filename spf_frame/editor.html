@@ -351,12 +351,18 @@
         <input type="checkbox" id="hn_updates"></label>
       <label class="f"><span>Segundos de cada na faixa</span>
         <input type="number" min="3" max="120" id="hn_rotate"></label>
+      <label class="f"><span>Notificação: vezes por minuto</span>
+        <input type="number" min="1" max="6" id="hn_per_min"></label>
+      <label class="f"><span>Notificação: durante quantos minutos (0 = até dispensar)</span>
+        <input type="number" min="0" max="240" id="hn_minutes"></label>
       <label class="f"><span>Ignorar (palavras ou entidades, separadas por vírgula)</span>
         <input type="text" id="hn_ignore" placeholder="ex.: update.meu_firmware, login"></label>
     </div>
-    <p class="hint">Ficam na faixa <b>sem piscar</b> enquanto existirem no HA: a notificação (azul)
-      some quando você a dispensa no HA, e a atualização (verde) quando é instalada ou pulada. Mais
-      de uma revezam entre si e com as informações paradas, com bolinhas à direita. Atualizações:
+    <p class="hint">Aparecem na faixa <b>sem piscar</b>. A notificação (azul) entra assim que chega e
+      volta algumas vezes por minuto (padrão: 2x, pelos segundos acima) durante os primeiros minutos
+      (padrão: 5); depois para de aparecer no painel, mas continua no HA. Com 0 minutos ela fica
+      revezando até você dispensar no HA. A atualização (verde) fica até ser instalada ou pulada,
+      revezando com as informações paradas, com bolinhas à direita. Atualizações:
       Core, OS, Supervisor, add-ons, HACS, firmwares... qualquer entidade <code>update.*</code>.
       O que tiver uma das palavras no título, no texto ou no id não aparece.</p>
     <h3 class="sub">Avisos das automações</h3>
@@ -904,7 +910,10 @@ function fillGlobal(cfg) {
   $("#inet_up").value = ni.upload || "";
   hopRows(ni.hops || []);
   infoRows(cfg.info_items || []);
-  const hn = { notifications: true, updates: true, ignore: [], rotate_s: 8, ...(cfg.ha_notices || {}) };
+  const hn = { notifications: true, updates: true, ignore: [], rotate_s: 8, notif_per_min: 2,
+               notif_minutes: 5, ...(cfg.ha_notices || {}) };
+  $("#hn_per_min").value = hn.notif_per_min;
+  $("#hn_minutes").value = hn.notif_minutes;
   $("#hn_notifs").checked = !!hn.notifications;
   $("#hn_updates").checked = !!hn.updates;
   $("#hn_rotate").value = hn.rotate_s;
@@ -926,6 +935,8 @@ function readGlobal() {
                    .filter(x => x.entity) };
   g.ha_notices = { notifications: $("#hn_notifs").checked, updates: $("#hn_updates").checked,
                    rotate_s: parseInt($("#hn_rotate").value, 10) || 8,
+                   notif_per_min: parseInt($("#hn_per_min").value, 10) || 2,
+                   notif_minutes: (v => isNaN(v) ? 5 : Math.max(0, v))(parseInt($("#hn_minutes").value, 10)),
                    ignore: $("#hn_ignore").value.split(",").map(x => x.trim()).filter(Boolean) };
   g.info_items = $$("#info_items .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
                                                          entity: $('[data-sf="entity"]', r).value.trim() }))

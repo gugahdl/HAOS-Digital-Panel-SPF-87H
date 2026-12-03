@@ -1278,7 +1278,8 @@ def strip_slots(data):
 
 
 def draw_notices(draw, box, data, now):
-    banners = data.get("_banners") or []
+    # notificação do HA na janela dela (ex.: 2x por minuto nos primeiros 5 min) passa na frente
+    banners = (data.get("_banners") or []) + list(data.get("ha_timed") or [])
     slots = strip_slots(data)
     data["_ha_slots"] = 0 if banners else len(slots)
     if banners:
@@ -1714,7 +1715,7 @@ def render(data, portrait=False):
     img = Image.new("RGB", size, BG)
     rows = effective_rows(data.get("layout"), portrait)
     data["_banners"] = banners_of(data)               # queda de rede / avisos temporários
-    if data["_banners"] or data.get("ha_notices"):    # ... ou notificações/atualizações do HA
+    if data["_banners"] or data.get("ha_notices") or data.get("ha_timed"):   # ... ou do HA
         rows = with_notices(rows)
     # aviso e bolinhas de página vão no primeiro relógio; sem relógio, num canto da tela
     extras = {"warning": data.get("warning"), "page": data.get("page")}
