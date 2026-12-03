@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 W, H = 800, 480
 M = 12            # margem / espaçamento entre cartões
+GAP_V_PORTRAIT = 8  # no retrato o espaço de cima a baixo entre cartões é menor (sobra p/ a agenda)
 R = 14            # raio dos cantos
 
 BG = (13, 16, 22)
@@ -726,7 +727,7 @@ def internet_view(net, now):
                 "ping": None, "grade": ("", DIM)}
     color = grade[1] if ping is not None else GREEN
     return {"status": "Online", "color": color, "icon": ICON_WEB,
-            "detail": f"estável há {ago}" if ago else "", "ping": ping, "grade": grade}
+            "detail": "", "ping": ping, "grade": grade}   # "estável há" saiu: era só o uptime do HA
 
 
 def _ping_txt(ms):
@@ -744,8 +745,13 @@ def _hop_color(hp):
     return AMBER if (hp.get("ms") or 0) > HOP_SLOW_MS else GREEN
 
 
-def _internet_line(draw, x0, x1, cy, v):
-    """Linha principal: ícone, status, detalhe ... tempo total (ping) e nota à direita."""
+SPEED_INLINE_W = 9999    # >= isso a velocidade vai na linha do status (desligado: preferido em 3 linhas)
+NET_TOP, NET_LINE = 36, 24   # faixa Internet: altura da linha do status e de cada linha extra
+
+
+def _internet_line(draw, x0, x1, cy, v, speed=None):
+    """Linha principal: ícone, status, detalhe ... tempo total (ping) e nota à direita.
+    Com `speed`, a velocidade (↓ ↑) entra no lugar do detalhe e da palavra "ping"."""
     f_st, f_det = font(18, "bold"), font(15, "cond")
     f_ping, f_ms, f_gr = font(20, "bold"), font(15, "cond"), font(16, "bold")
     draw.text((x0 + 14, cy - 11), chr(v["icon"]), font=font(22, "icon"), fill=v["color"])
@@ -764,13 +770,15 @@ def _internet_line(draw, x0, x1, cy, v):
         draw.text((right - pw, cy - 12), pt, font=f_ping, fill=TEXT)
         right -= pw + 8
         lw = draw.textlength("ping", font=f_ms)
-        if right - lw - 16 > x + 120:
+        if not speed and right - lw - 16 > x + 120:
             draw.text((right - lw, cy - 8), "ping", font=f_ms, fill=MUTED)
             right -= lw + 16
     st = fit(draw, v["status"], f_st, right - x)
     draw.text((x, cy - 11), st, font=f_st, fill=RED if v["color"] == RED else TEXT)
     x += draw.textlength(st, font=f_st) + 10
-    if v["detail"] and right - x > 60:
+    if speed:
+        _speed_inline(draw, x + 6, right - 10, cy, speed)
+    elif v["detail"] and right - x > 60:
         draw.text((x, cy - 8), fit(draw, v["detail"], f_det, right - x), font=f_det, fill=MUTED)
 
 
@@ -802,6 +810,25 @@ def _speed_txt(v):
     if v is None:
         return "–"
     return num(v, 0 if v >= 10 else 1)
+
+
+def _speed_inline(draw, x, right, cy, sp):
+    """↓ 432 ↑ 31 Mbit/s compacto, no meio da linha do status."""
+    f_v, f_u, f_a = font(18, "bold"), font(13, "cond"), font(17, "bold")
+    unit = sp.get("unit") or "Mbit/s"
+    parts = [(a, _speed_txt(val)) for a, val in (("↓", sp.get("down")), ("↑", sp.get("up")))
+             if not (val is None and a == "↑" and sp.get("up_missing"))]
+    need = sum(draw.textlength(a, font=f_a) + 3 + draw.textlength(t, font=f_v) + 12 for a, t in parts)
+    show_unit = need + draw.textlength(unit, font=f_u) <= right - x
+    if need > right - x:
+        return
+    for a, t in parts:
+        draw.text((x, cy - 11), a, font=f_a, fill=ACCENT)
+        x += draw.textlength(a, font=f_a) + 3
+        draw.text((x, cy - 12), t, font=f_v, fill=TEXT)
+        x += draw.textlength(t, font=f_v) + 12
+    if show_unit:
+        draw.text((x - 8, cy - 6), unit, font=f_u, fill=MUTED)
 
 
 def _speed_line(draw, x0, x1, y, sp, now):
@@ -837,13 +864,14 @@ def draw_internet(draw, box, net, now):
     if speed and v["status"] == "Sem internet":
         speed = None                                   # velocidade antiga confunde na queda
     f_det, f_ms, f_gr = font(15, "cond"), font(15, "cond"), font(16, "bold")
-    extra = [k for k, on in (("speed", speed), ("hops", hops)) if on]
+    inline = speed if w >= SPEED_INLINE_W else None   # faixa larga: velocidade na linha do status
+    extra = [k for k, on in (("speed", speed and not inline), ("hops", hops)) if on]
     if h < 100 + 30 * len(extra) or w >= 300:         # faixa: status + linhas extras que couberem
-        extra = extra[:max(0, (h - 46) // 28)]
-        step = (h - 46) / len(extra) if extra else 0
-        _internet_line(draw, x0, x1, y0 + 23 if extra else y0 + h // 2, v)
+        extra = extra[:max(0, (h - NET_TOP - 6) // NET_LINE)]
+        step = (h - NET_TOP - 6) / len(extra) if extra else 0
+        _internet_line(draw, x0, x1, y0 + NET_TOP // 2 + 3 if extra else y0 + h // 2, v, inline)
         for i, k in enumerate(extra):
-            y = int(y0 + 46 + step * i + (step - 18) / 2)
+            y = int(y0 + NET_TOP + step * i + (step - 18) / 2)
             if k == "speed":
                 _speed_line(draw, x0, x1, y, speed, now)
             else:
@@ -1216,7 +1244,7 @@ ICON_BELL_RING = 0xF009E     # bell-ring (aviso sem ícone)
 ICON_CHECK_CIRCLE = 0xF05E0  # check-circle ("sem avisos")
 ICON_INFO = 0xF02FC          # information
 NET_YELLOW = (255, 196, 0)
-NOTICES_H = 50               # altura da faixa Avisos
+NOTICES_H = 40               # altura da faixa Avisos
 
 
 def _mix(a, b, t):
@@ -1425,7 +1453,7 @@ WEIGHT = {"clock": 1.6, "forecast": 1.6}                   # relógio mais largo
 PREF_H = {"weather": (120, 136), "energy": (158, 160), "rooms": (158, 140),
           "people": (158, 140), "agenda": (70, 70), "radar": (150, 200),
           "forecast": (210, 200), "internet": (46, 46)}
-CLOCK_H = {"big": (156, 136), "compact": (104, 104), "strip": (37, 37)}
+CLOCK_H = {"big": (156, 136), "compact": (104, 104), "strip": (33, 33)}
 
 
 def effective_rows(layout, portrait):
@@ -1458,7 +1486,8 @@ def _pref(block, w, portrait, data):
     if block == "internet":
         net = data.get("internet") or {}
         speed = net.get("speed") and net.get("online") is not False
-        return 46 + 28 * bool(net.get("hops")) + 28 * bool(speed)
+        n = bool(net.get("hops")) + bool(speed and w < SPEED_INLINE_W)
+        return NET_TOP + 6 + NET_LINE * n if n else 46
     return PREF_H[block][portrait]
 
 
@@ -1485,7 +1514,8 @@ def layout_boxes(rows, size, data):
             widths[i] = list(widths[i - 1])
     prefs = [max(_pref(b, w, portrait, data) for b, w in zip(r, ws))
              for r, ws in zip(rows, widths)]
-    avail = sh - M * (len(rows) + 1)
+    gv = GAP_V_PORTRAIT if portrait else M
+    avail = sh - gv * (len(rows) + 1)
     total = sum(prefs)
     if total > avail:                                  # não cabe: encolhe tudo por igual
         heights = [max(30, int(p * avail / total)) for p in prefs]
@@ -1500,13 +1530,13 @@ def layout_boxes(rows, size, data):
         for k, i in enumerate(grow):
             heights[i] += extra // len(grow) + (extra % len(grow) if k == len(grow) - 1 else 0)
     heights[-1] += avail - sum(heights)                # fecha a conta no pixel
-    out, y = [], M
+    out, y = [], gv
     for r, ws, h in zip(rows, widths, heights):
         x = M
         for b, w in zip(r, ws):
             out.append((b, (x, y, x + w, y + h)))
             x += w + M
-        y += h + M
+        y += h + gv
     return out
 
 

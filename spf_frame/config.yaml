@@ -1,7 +1,7 @@
 name: "Digital Panel SPF-87H"
 description: "Painel de parede no porta-retrato Samsung SPF-87H (USB): hora, clima, energia, pessoas, tarefas e faixa de avisos. Wall panel for the SPF-87H photo frame."
 url: "https://github.com/gugahdl/HAOS-Digital-Panel-SPF-87H"
-version: "0.24.1"
+version: "0.24.2"
 slug: "spf_frame"
 init: false
 startup: application

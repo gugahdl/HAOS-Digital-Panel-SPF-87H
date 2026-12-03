@@ -1,5 +1,13 @@
 # Mudanças
 
+## 0.24.2 — 03/12/2026
+
+- **Mais um compromisso na Agenda (retrato):** espaço entre os cartões de 12 para 8 px (de cima a
+  baixo), faixa de Avisos 50 → 40 px, faixa da data 37 → 33 px e o bloco Internet mais junto
+  (velocidade logo embaixo do "Online"). Os textos não mudaram de tamanho.
+- **Internet:** saiu o "estável há X", que na prática era o tempo desde o último reinício do HA.
+  Continua o "teste há X" da velocidade e, na queda, onde está a falha.
+
 ## 0.24.1 — 03/12/2026
 
 - **Versículo grande vira página:** se não couber com letra legível (16 ou mais), o texto se divide
