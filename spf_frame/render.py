@@ -1070,10 +1070,11 @@ def _fc_hours(draw, box, hours, now):
     for i in range(n):
         x = round(px(i))
         if hrs[i]["dt"].hour == 0 and i > 0:
-            draw.line([x, g_top, x, bar_bot], fill=FC_LINE_DAY, width=1)
-        else:
-            for yy in range(g_top, bar_bot, 3):
-                draw.point((x, yy), fill=FC_DOT_MARK if i in marked else FC_DOT)
+            draw.rectangle([x - 1, g_top, x, bar_bot], fill=FC_LINE_DAY)
+        else:                                      # pontos de 2x2 px a cada 4 px
+            for yy in range(g_top, bar_bot - 1, 4):
+                draw.rectangle([x - 1, yy, x, yy + 1],
+                               fill=FC_DOT_MARK if i in marked else FC_DOT)
     for i, h in enumerate(hrs):                    # chance de chuva
         if h.get("prob"):
             bh = 12 * min(100, h["prob"]) / 100
