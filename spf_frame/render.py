@@ -946,6 +946,9 @@ def _rooms_footer(draw, x, right, y, rooms):
 
 
 FC_LINE = (44, 50, 62)
+FC_LINE_DAY = (70, 78, 94)   # virada do dia no gráfico de 24 h
+FC_DOT = (46, 52, 65)        # pontilhado de cada hora
+FC_DOT_MARK = (66, 74, 90)   # pontilhado das horas com rótulo
 ICON_BED = 0xF02E3            # bed (cômodo)
 ICON_HOME_T_OUT = 0xF0F55     # home-thermometer-outline (externa/fora)
 ICON_DROP = 0xF058C           # water
@@ -1061,15 +1064,21 @@ def _fc_hours(draw, box, hours, now):
                       anchor="mt")
     y_of = lambda v: c_bot - (v - lo_v) / (hi_v - lo_v) * max(1, c_bot - c_top)  # noqa: E731
     bar_bot = y1 - 16
+    # divisões: linha cheia na virada do dia (0h) e pontilhada em cada hora, um pouco mais
+    # clara nas horas com rótulo; por baixo da curva, das barrinhas e das temperaturas
+    g_top, marked = y0 + (38 if tall else 58), set(labeled)
+    for i in range(n):
+        x = round(px(i))
+        if hrs[i]["dt"].hour == 0 and i > 0:
+            draw.line([x, g_top, x, bar_bot], fill=FC_LINE_DAY, width=1)
+        else:
+            for yy in range(g_top, bar_bot, 3):
+                draw.point((x, yy), fill=FC_DOT_MARK if i in marked else FC_DOT)
     for i, h in enumerate(hrs):                    # chance de chuva
         if h.get("prob"):
             bh = 12 * min(100, h["prob"]) / 100
             draw.rectangle([px(i) - 3, bar_bot - bh, px(i) + 3, bar_bot],
                            fill=RAIN_BAR if h["prob"] < 50 else (50, 110, 190))
-    for i in range(1, n):                          # meia-noite: risquinho
-        if hrs[i]["dt"].hour == 0:
-            mx = (px(i - 1) + px(i)) / 2
-            draw.line([mx, y0 + 4, mx, bar_bot], fill=FC_LINE, width=1)
     pts = [(px(i), y_of(t)) for i, t in enumerate(temps)]
     draw.line(pts, fill=AMBER, width=3 if tall else 2, joint="curve")
     r = 3 if tall else 2
