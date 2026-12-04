@@ -1,5 +1,12 @@
 # Mudanças
 
+## 0.27.0 — 04/12/2026
+
+- **Previsão das próximas 24 h mais fácil de ler:** linha pontilhada discreta em cada hora (um
+  pouco mais clara nas horas que têm rótulo, ligando o rótulo ao ponto da curva) e linha cheia
+  na virada do dia, agora exatamente na 0h (antes ficava entre 23h e 0h). A curva, as
+  temperaturas e as barrinhas de chuva ficam por cima.
+
 ## 0.26.1 — 03/12/2026
 
 - **Notificação do HA não fica mais para sempre na faixa:** ela entra assim que chega e volta
