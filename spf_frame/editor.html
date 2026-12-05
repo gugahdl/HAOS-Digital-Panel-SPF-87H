@@ -26,8 +26,14 @@
   main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
          grid-template-columns: minmax(0, 1fr); }
   @media (min-width: 980px) {
-    main { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; }
-    .preview { position: sticky; top: 72px; grid-row: span 6; }
+    /* Prévia fixa na coluna da esquerda; todos os outros cartões na da direita, para nenhum
+       cartão passar por baixo dela ao rolar. row-gap 0 + margem nos cartões: as linhas vazias
+       que a prévia atravessa não somam espaço no fim da página. */
+    main { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: start; row-gap: 0; }
+    main > .card { grid-column: 2; margin-bottom: 16px; }
+    main > .preview { grid-column: 1; grid-row: 1 / span 60; position: sticky; top: 67px;
+                      max-height: calc(100vh - 83px); overflow-y: auto; }
+    main > .preview img { max-height: max(320px, calc(100vh - 290px)); }
   }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
   .card h2 { font-size: 15px; margin: 0 0 12px; letter-spacing: .02em; }

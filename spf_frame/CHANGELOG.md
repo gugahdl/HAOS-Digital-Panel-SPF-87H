@@ -1,5 +1,12 @@
 # Mudanças
 
+## 0.27.2 — 05/12/2026
+
+- **Editor no navegador do PC:** em telas largas a prévia fica fixa na coluna da esquerda e todos
+  os cartões ficam na coluna da direita. Antes, os cartões que caíam embaixo da prévia (Agenda,
+  Internet, Sensores, Geral) passavam por trás dela ao rolar e não dava para ver nem editar.
+  A imagem da prévia também se ajusta à altura da janela. No tablet/celular nada muda.
+
 ## 0.27.1 — 04/12/2026
 
 - **Linhas da previsão de 24 h mais grossas:** a linha da virada do dia passou de 1 para 2 px e o
