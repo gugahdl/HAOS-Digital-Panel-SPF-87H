@@ -1,5 +1,10 @@
 # Mudanças
 
+## 0.27.1 — 04/12/2026
+
+- **Linhas da previsão de 24 h mais grossas:** a linha da virada do dia passou de 1 para 2 px e o
+  pontilhado de cada hora virou pontos de 2x2 px a cada 4 px, para enxergar melhor no porta-retrato.
+
 ## 0.27.0 — 04/12/2026
 
 - **Previsão das próximas 24 h mais fácil de ler:** linha pontilhada discreta em cada hora (um
