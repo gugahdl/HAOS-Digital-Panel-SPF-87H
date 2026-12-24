@@ -345,6 +345,10 @@ def notify_to_notice(body):
 DEFAULT_HA_NOTICES = {"notifications": True, "updates": True, "ignore": [], "rotate_s": 8,
                       "notif_per_min": 2, "notif_minutes": 5}
 DEFAULTS["ha_notices"] = dict(DEFAULT_HA_NOTICES)
+# COR.Rio (Centro de Operações do Rio): estágio da cidade e nível de calor revezando na faixa
+DEFAULT_COR_RIO = {"enabled": False, "stage": "sensor.cor_rio_estagio",
+                   "heat": "sensor.cor_rio_nivel_de_calor"}
+DEFAULTS["cor_rio"] = dict(DEFAULT_COR_RIO)
 MAX_HA_NOTIFS = 5
 UPDATES_EVERY = 300                  # procura entidades update.* novas a cada 5 min
 
@@ -478,6 +482,19 @@ def _update_name(st):
 def _short_update_name(name):
     name = re.sub(r"^Home Assistant\s+", "", name)
     return {"Operating System": "OS"}.get(name, name)
+
+
+def cor_levels(stage, heat):
+    """Estados do COR.Rio → [(nome, nível)]; o que não for um número de 1 a 5 fica de fora."""
+    out = []
+    for name, st in (("Estágio", stage), ("Calor", heat)):
+        try:
+            v = float((st or {}).get("state"))
+        except (TypeError, ValueError):
+            continue
+        if v in (1, 2, 3, 4, 5):
+            out.append((name, int(v)))
+    return out
 
 
 def ha_update_banner(states, ignore=()):
@@ -667,6 +684,13 @@ def normalize(raw, base):
             except (TypeError, ValueError):
                 hn[k] = hn.get(k, DEFAULT_HA_NOTICES[k])
         o["ha_notices"] = hn
+    if isinstance(raw.get("cor_rio"), dict):
+        rc = raw["cor_rio"]
+        cr = dict(o.get("cor_rio") or DEFAULT_COR_RIO)
+        if "enabled" in rc:
+            cr["enabled"] = bool(rc["enabled"])
+        cr.update({k: s(rc[k]) for k in ("stage", "heat") if k in rc})
+        o["cor_rio"] = cr
     if isinstance(raw.get("info_items"), list):
         o["info_items"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
                            for x in raw["info_items"]
@@ -998,6 +1022,9 @@ def watched_entities(o, people_ids, todo_ids=(), update_ids=()):
         ids |= {x.get("entity") for x in o.get("sensors") or []}
     if "notices" in blocks:
         ids |= {x.get("entity") for x in o.get("info_items") or []}
+        cr = o.get("cor_rio") or {}
+        if cr.get("enabled"):
+            ids |= {cr.get("stage"), cr.get("heat")}
     vs = o.get("verse") or {}
     if vs.get("enabled") and vs.get("with", "energy") in blocks:
         ids.add(vs.get("entity"))
@@ -1508,6 +1535,15 @@ class Collector:
                                                 or INFO_ICONS.get(it["domain"]))
                 if it.get("device_class") in render.PRESSURE_CLASSES:
                     it["trend"] = self._trend(it)
+            cr = o.get("cor_rio") or {}
+            if cr.get("enabled"):
+                states = []
+                for eid in (cr.get("stage"), cr.get("heat")):
+                    try:
+                        states.append(ha.state(eid) if eid else None)
+                    except urllib.error.HTTPError:      # id malformado
+                        states.append(None)
+                data["cor_rio"] = cor_levels(*states)
         if "radar" in blocks:
             cfg = self._radar_cfg(o)
             data["radar"] = {"cfg": cfg, "idx": None, "error": RADAR.error or (
