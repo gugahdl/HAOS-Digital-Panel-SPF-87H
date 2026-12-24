@@ -6,6 +6,8 @@
   nível, revezam com as informações paradas (ex.: nascer e pôr do sol). Vem desligado: ligue no
   editor, card "Faixa de avisos" → "COR.Rio". Precisa dos sensores no HA
   (`sensor.cor_rio_estagio` e `sensor.cor_rio_nivel_de_calor`, ou outros que você escolher).
+- Nessa roda, as informações paradas continuam todas aparecendo (sol, luminosidade, pressão...): se
+  ocuparem mais de uma tela, cada tela ganha a sua vez. Antes, alguma podia nunca aparecer.
 
 ## 0.27.1 — 04/12/2026
 
