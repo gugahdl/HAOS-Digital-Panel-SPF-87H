@@ -1254,6 +1254,9 @@ ICON_BELL_RING = 0xF009E     # bell-ring (aviso sem ícone)
 ICON_CHECK_CIRCLE = 0xF05E0  # check-circle ("sem avisos")
 ICON_INFO = 0xF02FC          # information
 NET_YELLOW = (255, 196, 0)
+ICON_CITY = 0xF0146          # city (COR.Rio)
+# cor de cada nível do COR.Rio, de 1 (normal) a 5
+LEVEL_COLORS = [GREEN, (242, 201, 76), (255, 140, 40), RED, (180, 110, 240)]
 NOTICES_H = 40               # altura da faixa Avisos
 
 
@@ -1280,29 +1283,63 @@ def with_notices(rows):
     return rows[:at] + [["notices"]] + rows[at:]
 
 
-def strip_slots(data):
-    """Faixa sem aviso urgente: notificações/atualizações do HA revezando com as informações
-    paradas (que entram como uma vez a mais na roda, se houver)."""
-    calm = list(data.get("ha_notices") or [])
-    return calm + (["info"] if calm and data.get("info") else [])
+def strip_slots(data, info_pages=1):
+    """Faixa sem aviso urgente: notificações/atualizações do HA e o COR.Rio revezando com as
+    informações paradas (que entram com uma vez por página: `info_pages`), para nenhum item ficar de fora."""
+    out = list(data.get("ha_notices") or []) + (["cor"] if data.get("cor_rio") else [])
+    return out + ([("info", i) for i in range(info_pages)] if out and data.get("info") else [])
 
 
 def draw_notices(draw, box, data, now):
     # notificação do HA na janela dela (ex.: 2x por minuto nos primeiros 5 min) passa na frente
     banners = (data.get("_banners") or []) + list(data.get("ha_timed") or [])
-    slots = strip_slots(data)
+    info = data.get("info") or []
+    slots = strip_slots(data, len(_info_layout(draw, box, info)[0]) if info else 0)
     data["_ha_slots"] = 0 if banners else len(slots)
     if banners:
         draw_banner(draw, box, banners[0], now, more=len(banners) - 1)
     elif slots:
         n = len(slots)
         k = int(time.time() // max(3, int(data.get("ha_rotate") or 8))) % n
-        if slots[k] == "info":
-            draw_info(draw, box, data.get("info") or [], data)
+        if isinstance(slots[k], tuple):               # ("info", página)
+            draw_info(draw, box, info, data, slots[k][1])
+        elif slots[k] == "cor":
+            draw_cor(draw, box, data["cor_rio"], page=(k, n) if n > 1 else None)
         else:
             draw_banner(draw, box, slots[k], now, page=(k, n) if n > 1 else None)
     else:
         draw_info(draw, box, data.get("info") or [], data)
+
+
+def draw_cor(draw, box, levels, page=None):
+    """COR.Rio: estágio da cidade e nível de calor (1 a 5), cada um com a bolinha na cor do nível."""
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    cy = (y0 + y1) // 2
+    x, right, gap = x0 + 14, x1 - 14, 22
+    if page:
+        right -= _dots(draw, page, right, cy) + 10
+    fi, fn, fb = font(19, "icon"), font(16, "cond"), font(18, "bold")
+    draw.text((x, cy + 1), chr(ICON_CITY), font=fi, fill=ACCENT, anchor="lm")
+    x += draw.textlength(chr(ICON_CITY), font=fi) + 6
+    # (texto, fonte, cor, espaço depois); a bolinha ocupa 18 px antes do nome
+    parts = [[(name, fn, MUTED, 6), (str(n), fb, LEVEL_COLORS[n - 1], 5), ("de 5", fn, MUTED, 0)]
+             for name, n in levels]
+    widths = [18 + sum(draw.textlength(t, font=f) + g for t, f, _, g in p) for p in parts]
+    title = draw.textlength("COR.Rio", font=fn)
+    if x + title + sum(widths) + gap * len(widths) <= right:      # faixa estreita: só o ícone
+        draw.text((x, cy), "COR.Rio", font=fn, fill=TEXT, anchor="lm")
+        x += title
+    for p, w in zip(parts, widths):
+        sx = x + gap / 2
+        draw.line([(sx, cy - 9), (sx, cy + 9)], fill=_mix(CARD, MUTED, 0.35), width=1)
+        x += gap
+        draw.ellipse([x, cy - 6, x + 12, cy + 6], fill=p[1][2])
+        tx = x + 18
+        for t, f, c, g in p:
+            draw.text((tx, cy), t, font=f, fill=c, anchor="lm")
+            tx += draw.textlength(t, font=f) + g
+        x += w
 
 
 def draw_banner(draw, box, b, now, more=0, page=None):
@@ -1407,18 +1444,9 @@ def _info_chip(draw, it, compact=False, names=True):
     return w, paint
 
 
-def draw_info(draw, box, items, data):
-    """Faixa parada: informações gerais, espalhadas na largura; se não couberem, revezam
-    a cada atualização da tela (bolinhas à direita)."""
-    x0, y0, x1, y1 = box
-    card(draw, *box)
-    cy = (y0 + y1) // 2
-    if not items:
-        draw.text((x0 + 16, cy + 1), chr(ICON_CHECK_CIRCLE), font=font(20, "icon"), fill=DIM,
-                  anchor="lm")
-        draw.text((x0 + 44, cy), "Sem avisos", font=font(17, "cond"), fill=MUTED, anchor="lm")
-        return
-    left, right = x0 + 14, x1 - 14
+def _info_layout(draw, box, items):
+    """(páginas de itens parados, espaço entre eles): uma página se couber tudo na largura."""
+    left, right = box[0] + 14, box[2] - 14
     # tenta caber tudo numa página: apertando um pouco e, por último, sem os nomes (só ícones)
     for compact, GAP, names in ((False, 22, True), (True, 16, True), (False, 22, False)):
         chips = [_info_chip(draw, it, compact, names) for it in items]
@@ -1437,9 +1465,28 @@ def draw_info(draw, box, items, data):
             cur.append(c)
             used += need
         pages.append(cur)
+    return pages, GAP
+
+
+def draw_info(draw, box, items, data, page=None):
+    """Faixa parada: informações gerais, espalhadas na largura; se não couberem, revezam
+    a cada atualização da tela (bolinhas à direita). `page`: página escolhida por quem chama."""
+    x0, y0, x1, y1 = box
+    card(draw, *box)
+    cy = (y0 + y1) // 2
+    if not items:
+        draw.text((x0 + 16, cy + 1), chr(ICON_CHECK_CIRCLE), font=font(20, "icon"), fill=DIM,
+                  anchor="lm")
+        draw.text((x0 + 44, cy), "Sem avisos", font=font(17, "cond"), fill=MUTED, anchor="lm")
+        return
+    left, right = x0 + 14, x1 - 14
+    pages, GAP = _info_layout(draw, box, items)
     n = len(pages)
-    k = int(time.time() // max(1, data.get("interval") or 5)) % n if n > 1 else 0
-    data["_info_pages"] = n
+    if page is None:
+        k = int(time.time() // max(1, data.get("interval") or 5)) % n if n > 1 else 0
+        data["_info_pages"] = n
+    else:
+        k = page % n
     row = pages[k]
     if n > 1:
         right -= _dots(draw, (k, n), right, cy) + 10

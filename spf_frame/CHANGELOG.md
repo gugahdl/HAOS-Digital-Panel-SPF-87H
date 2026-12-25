@@ -1,5 +1,14 @@
 # Mudanças
 
+## 0.28.0 — 24/12/2026
+
+- **COR.Rio na faixa Avisos:** o estágio da cidade e o nível de calor (1 a 5), cada um com a cor do
+  nível, revezam com as informações paradas (ex.: nascer e pôr do sol). Vem desligado: ligue no
+  editor, card "Faixa de avisos" → "COR.Rio". Precisa dos sensores no HA
+  (`sensor.cor_rio_estagio` e `sensor.cor_rio_nivel_de_calor`, ou outros que você escolher).
+- Nessa roda, as informações paradas continuam todas aparecendo (sol, luminosidade, pressão...): se
+  ocuparem mais de uma tela, cada tela ganha a sua vez. Antes, alguma podia nunca aparecer.
+
 ## 0.27.1 — 04/12/2026
 
 - **Linhas da previsão de 24 h mais grossas:** a linha da virada do dia passou de 1 para 2 px e o

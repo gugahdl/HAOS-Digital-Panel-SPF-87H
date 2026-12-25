@@ -333,6 +333,19 @@
     <div id="info_items"></div>
     <p class="hint">Sensor de pressão ganha uma setinha: ↑ subiu, ↓ caiu ou → estável na última hora
       (histórico do HA). Se nem tudo couber numa linha, a faixa mostra só os ícones.</p>
+    <h3 class="sub">COR.Rio</h3>
+    <div class="grid3">
+      <label class="f"><span>Mostrar estágio da cidade e nível de calor</span>
+        <input type="checkbox" id="cr_enabled"></label>
+      <label class="f"><span>Estágio (1 a 5)</span>
+        <input type="text" id="cr_stage" data-dom="any" placeholder="sensor.cor_rio_estagio">
+        <div class="ent-info"></div></label>
+      <label class="f"><span>Nível de calor (1 a 5)</span>
+        <input type="text" id="cr_heat" data-dom="any" placeholder="sensor.cor_rio_nivel_de_calor">
+        <div class="ent-info"></div></label>
+    </div>
+    <p class="hint">Reveza com as informações paradas, no tempo de "Segundos de cada na faixa". Os
+      sensores precisam existir no HA. Sem leitura válida, sai da roda.</p>
     <h3 class="sub">Queda de rede</h3>
     <div class="grid3">
       <label class="f"><span>Entidade que indica a rede (vazio = desligado)</span>
@@ -910,6 +923,11 @@ function fillGlobal(cfg) {
   $("#inet_up").value = ni.upload || "";
   hopRows(ni.hops || []);
   infoRows(cfg.info_items || []);
+  const cr = { enabled: false, stage: "sensor.cor_rio_estagio", heat: "sensor.cor_rio_nivel_de_calor",
+               ...(cfg.cor_rio || {}) };
+  $("#cr_enabled").checked = !!cr.enabled;
+  $("#cr_stage").value = cr.stage;
+  $("#cr_heat").value = cr.heat;
   const hn = { notifications: true, updates: true, ignore: [], rotate_s: 8, notif_per_min: 2,
                notif_minutes: 5, ...(cfg.ha_notices || {}) };
   $("#hn_per_min").value = hn.notif_per_min;
@@ -938,6 +956,8 @@ function readGlobal() {
                    notif_per_min: parseInt($("#hn_per_min").value, 10) || 2,
                    notif_minutes: (v => isNaN(v) ? 5 : Math.max(0, v))(parseInt($("#hn_minutes").value, 10)),
                    ignore: $("#hn_ignore").value.split(",").map(x => x.trim()).filter(Boolean) };
+  g.cor_rio = { enabled: $("#cr_enabled").checked, stage: $("#cr_stage").value.trim(),
+                heat: $("#cr_heat").value.trim() };
   g.info_items = $$("#info_items .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
                                                          entity: $('[data-sf="entity"]', r).value.trim() }))
     .filter(x => x.entity);
