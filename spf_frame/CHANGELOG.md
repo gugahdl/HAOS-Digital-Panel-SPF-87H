@@ -1,5 +1,17 @@
 # Mudanças
 
+## 0.29.0 — 28/12/2026
+
+- **Painel no iPad (ou outro tablet):** a mesma tela do porta-retrato numa página para o navegador,
+  desenhada no tamanho da tela do tablet, em pé ou deitada, com o radar animado. Feita para o iPad 2
+  (Safari do iOS 9). Vem **desligada**: ligue a porta 8098 e defina a chave (passo a passo no README).
+- **Liga e desliga junto com o painel:** com o `input_boolean` do painel ligado, a página segura a
+  tela acesa; desligado, ela solta e o bloqueio automático do iPad apaga a tela sozinho. Acender de
+  novo é no botão do iPad, a página não consegue.
+- **Página de teste** em `/teste`: mostra se o truque da tela acesa funciona no seu tablet e anota a
+  que horas a tela apagou.
+- Nada muda no porta-retrato.
+
 ## 0.28.0 — 24/12/2026
 
 - **COR.Rio na faixa Avisos:** o estágio da cidade e o nível de calor (1 a 5), cada um com a cor do

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Teste da tela</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{margin:0;padding:24px;background:#0d1016;color:#eceff4;font:20px/1.45 Helvetica,Arial,sans-serif;text-align:center}
+h1{font-size:28px;margin:0 0 4px}
+p{margin:8px auto;max-width:640px;color:#a9b2c0}
+#tempo{font-size:84px;font-weight:bold;margin:12px 0 0}
+#estado{font-size:24px;min-height:34px}
+button{font:bold 22px Helvetica,Arial,sans-serif;color:#fff;background:#2b78c5;border:0;border-radius:12px;padding:18px 26px;margin:8px;-webkit-appearance:none}
+#parar{background:#a33c34}
+#historico{max-width:640px;margin:20px auto 0;background:#1b202a;border-radius:12px;padding:14px 20px;text-align:left}
+#historico div{padding:6px 0}
+.ok{color:#50c878}.ruim{color:#ffb43c}
+#video{position:absolute;left:0;top:0;width:8px;height:8px;opacity:.05}
+</style>
+</head>
+<body>
+<h1>Teste da tela do iPad</h1>
+<div id="tempo">0:00</div>
+<div id="estado">Toque em Começar</div>
+<button id="comecar">Começar</button><button id="parar">Parar</button>
+<p id="dica">Depois de começar, deixe o iPad quieto, sem encostar. Esta página anota sozinha a hora em que a tela apagar.</p>
+<div id="historico"></div>
+<video id="video" src="acordado.mp4" preload="auto" webkit-playsinline playsinline></video>
+<script>
+// ES5 puro: o Safari do iPad 2 (iOS 9) não entende nada mais novo.
+(function () {
+  function $(id) { return document.getElementById(id); }
+  var video = $('video'), modo = 'nada', inicio = 0, ultimo = 0, videoAntes = -1, paradoDesde = 0;
+  var CHAVE = 'testeTela';
+  function ler() { try { return JSON.parse(localStorage.getItem(CHAVE)) || {}; } catch (e) { return {}; } }
+  function gravar(o) { try { localStorage.setItem(CHAVE, JSON.stringify(o)); } catch (e) {} }
+  function dois(n) { return (n < 10 ? '0' : '') + n; }
+  function duracao(ms) {
+    var s = Math.max(0, Math.round(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+    return (h ? h + ':' + dois(m) : m) + ':' + dois(s % 60);
+  }
+  function hora(t) { var d = new Date(t); return dois(d.getHours()) + ':' + dois(d.getMinutes()); }
+  function agora() { return new Date().getTime(); }
+
+  function anotar(classe, texto) {
+    var o = ler(); o.linhas = o.linhas || [];
+    o.linhas.unshift({ c: classe, t: texto }); o.linhas = o.linhas.slice(0, 8);
+    gravar(o); mostrar();
+  }
+  function mostrar() {
+    var l = ler().linhas || [], caixa = $('historico'), i, d;
+    caixa.innerHTML = '';
+    caixa.style.display = l.length ? 'block' : 'none';
+    for (i = 0; i < l.length; i++) {
+      d = document.createElement('div'); d.className = l[i].c; d.appendChild(document.createTextNode(l[i].t));
+      caixa.appendChild(d);
+    }
+  }
+  function marcar() {                       // última vez que a página esteve viva
+    var o = ler(); o.vivo = { modo: modo, inicio: inicio, ultimo: agora() }; gravar(o);
+  }
+  // Com a tela apagada a página congela. Um buraco no relógio mostra quando ela apagou.
+  function conferirBuraco(v) {
+    if (!v || v.modo === 'nada' || agora() - v.ultimo < 20000) { return false; }
+    var quando = 'A tela apagou às ' + hora(v.ultimo) + ', ' + duracao(v.ultimo - v.inicio);
+    if (v.modo === 'segurando') { anotar('ruim', quando + ' depois de começar. O truque não segurou.'); }
+    else { anotar('ok', quando + ' depois de parar. Apagou sozinha, como queríamos.'); }
+    return true;
+  }
+  function mudar(novo) { modo = novo; inicio = ultimo = agora(); marcar(); }
+
+  function tocar() {
+    var p = video.play();
+    if (p && p['catch']) { p['catch'](function () {}); }
+  }
+  // Sem o atributo "loop": o motor do iOS 9 deixa a tela apagar quando ele está ligado.
+  video.addEventListener('timeupdate', function () { if (video.currentTime > 50) { video.currentTime = 1; } }, false);
+  video.addEventListener('ended', function () { if (modo === 'segurando') { video.currentTime = 0; tocar(); } }, false);
+
+  $('comecar').onclick = function () { videoAntes = -1; paradoDesde = 0; mudar('segurando'); tocar(); passo(); };
+  $('parar').onclick = function () {
+    if (modo === 'segurando') { anotar('ok', 'A tela ficou acesa por ' + duracao(agora() - inicio) + ', até você parar.'); }
+    video.pause(); mudar('solto'); passo();
+  };
+
+  function passo() {
+    var t = agora();
+    if (modo !== 'nada' && conferirBuraco({ modo: modo, inicio: inicio, ultimo: ultimo })) {
+      video.pause(); modo = 'nada'; marcar();
+    }
+    ultimo = t;
+    if (modo === 'nada') { $('estado').innerHTML = 'Toque em Começar'; return; }
+    $('tempo').innerHTML = duracao(t - inicio);
+    if (modo === 'segurando') {
+      if (video.currentTime !== videoAntes) { paradoDesde = t; }
+      videoAntes = video.currentTime;
+      var ok = t - paradoDesde < 5000;
+      $('estado').className = ok ? 'ok' : 'ruim';
+      $('estado').innerHTML = ok ? 'Segurando a tela acesa' : 'O vídeo não está tocando. Toque em Começar de novo.';
+    } else {
+      $('estado').className = '';
+      $('estado').innerHTML = 'Parado. Agora a tela deve apagar sozinha.';
+    }
+    marcar();
+  }
+
+  // O Safari pode ter recarregado a página enquanto a tela estava apagada.
+  conferirBuraco(ler().vivo); marcar(); mostrar();
+  setInterval(passo, 1000);
+}());
+</script>
+</body>
+</html>
