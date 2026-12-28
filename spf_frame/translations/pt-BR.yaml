@@ -5,3 +5,10 @@ configuration:
       Reenvia a última imagem para o porta-retrato não sair do modo monitor.
       O conteúdo da tela (entidades, cômodos, agenda…) se edita no painel
       "Painel" do menu lateral.
+  chave_tablet:
+    name: Chave da página para tablet
+    description: >-
+      Uma palavra à sua escolha, só com letras e números. O painel no tablet abre com
+      ?chave=SUA_CHAVE no fim do endereço. Em branco, o painel não abre no tablet.
+network:
+  8098/tcp: Página para tablet (iPad). Escreva 8098 para ligar; vazio = desligada.

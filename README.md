@@ -56,6 +56,19 @@ USB no modo *Mini Monitor*, num painel de parede.
 3. Instale **Digital Panel SPF-87H** e inicie.
 4. Abra o painel **"Painel"** no menu lateral para escolher entidades, blocos e disposição.
 
+### Painel no iPad ou em outro tablet
+
+A mesma tela, no navegador de um tablet da sua rede. Feita para o iPad 2 (iOS 9). Só leitura.
+
+1. Na página do add-on, aba **Configuração**: em **Rede**, escreva `8098`; em **Chave da página para
+   tablet**, invente uma palavra (letras e números). Salve e reinicie o add-on.
+2. No iPad: **Ajustes → Geral → Bloqueio Automático → 2 Minutos** (não use "Nunca").
+3. Teste a tela em `http://IP_DO_HA:8098/teste`.
+4. Abra o painel em `http://IP_DO_HA:8098/?chave=SUA_CHAVE` e toque uma vez na tela.
+
+Enquanto o `input_boolean` do painel estiver ligado, a página segura a tela acesa. Desligado, ela
+solta e o iPad apaga sozinho. Para acender de novo, use o botão do iPad.
+
 ### Notificações no painel
 
 **Como destino de notificação**, igual a um celular: copie
@@ -189,6 +202,19 @@ USB in *Mini Monitor* mode, into a wall panel.
 4. Open the **"Painel"** panel in the sidebar to pick entities, blocks and layout.
 
 The UI is in Portuguese for now.
+
+### Panel on an iPad or another tablet
+
+The same screen in a tablet's browser, on your local network. Built for the iPad 2 (iOS 9). Read-only.
+
+1. On the add-on page, **Configuration** tab: type `8098` under **Network** and make up a word (letters
+   and digits) for `chave_tablet`. Save and restart the add-on.
+2. On the iPad: **Settings → General → Auto-Lock → 2 Minutes** (not "Never").
+3. Check the screen trick at `http://HA_IP:8098/teste`.
+4. Open `http://HA_IP:8098/?chave=YOUR_KEY` and tap the screen once.
+
+While the panel's `input_boolean` is on, the page keeps the screen awake. When it is off, the iPad
+goes to sleep by itself. Waking it up again takes the iPad's button.
 
 ### Notifications on the panel
 

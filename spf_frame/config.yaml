@@ -1,7 +1,7 @@
 name: "Digital Panel SPF-87H"
 description: "Painel de parede no porta-retrato Samsung SPF-87H (USB): hora, clima, energia, pessoas, tarefas e faixa de avisos. Wall panel for the SPF-87H photo frame."
 url: "https://github.com/gugahdl/HAOS-Digital-Panel-SPF-87H"
-version: "0.28.0"
+version: "0.29.0"
 slug: "spf_frame"
 init: false
 startup: application
@@ -15,7 +15,12 @@ ingress: true
 ingress_port: 8099
 panel_icon: mdi:image-frame
 panel_title: Painel
+ports:
+  8098/tcp: null
+ports_description:
+  8098/tcp: "Página para tablet (iPad). Vazio = desligada; para ligar, escreva 8098."
 options:
   keepalive: 5
 schema:
   keepalive: int(1,9)
+  chave_tablet: str?

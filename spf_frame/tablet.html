@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Painel</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<style>
+html,body{margin:0;height:100%;background:#0d1016;overflow:hidden;-webkit-user-select:none}
+#tela,#tela img{position:absolute;left:0;top:0;width:100%;height:100%}
+#radar{position:absolute;overflow:hidden}
+#radar img{position:absolute;left:0;top:0;width:100%;height:100%;visibility:hidden}
+#aviso{position:absolute;left:50%;bottom:14px;width:360px;margin-left:-180px;padding:9px 0;border-radius:10px;background:#ffb43c;color:#0d1016;font:bold 17px Helvetica,Arial,sans-serif;text-align:center;display:none}
+#preto{position:absolute;left:0;top:0;right:0;bottom:0;background:#000;display:none}
+#video{position:absolute;left:0;top:0;width:8px;height:8px;opacity:.05}
+</style>
+</head>
+<body>
+<div id="tela"><img id="a" alt=""><img id="b" alt="" style="visibility:hidden"></div>
+<div id="radar"></div>
+<video id="video" preload="auto" webkit-playsinline playsinline></video>
+<div id="preto"></div>
+<div id="aviso"></div>
+<script>
+// ES5 puro: o Safari do iPad 2 (iOS 9) não entende nada mais novo.
+(function () {
+  function $(id) { return document.getElementById(id); }
+  var m = /[?&]chave=([^&]*)/.exec(location.search), CHAVE = m ? '&chave=' + m[1] : '';
+  var video = $('video'), ligada = true, falhas = 0;
+  var frente = $('a'), fundo = $('b'), versao = '', carregando = '';
+  var radar = null, radarId = '', quadros = [], quadro = 0;
+  video.src = 'acordado.mp4';
+
+  function url(caminho, resto) {
+    return caminho + '?w=' + window.innerWidth + '&h=' + window.innerHeight + CHAVE + (resto || '');
+  }
+
+  // ---- segurar a tela acesa: vídeo mudo tocando. Sem "loop", que no iOS 9 anula o efeito.
+  function segurar() {
+    if (ligada && video.paused) {
+      var p = video.play();
+      if (p && p['catch']) { p['catch'](function () {}); }
+    } else if (!ligada && !video.paused) { video.pause(); }
+  }
+  video.addEventListener('timeupdate', function () { if (video.currentTime > 50) { video.currentTime = 1; } }, false);
+  video.addEventListener('ended', function () { video.currentTime = 0; segurar(); }, false);
+  document.addEventListener('touchend', segurar, false);       // o 1º toque libera o vídeo
+  document.addEventListener('click', segurar, false);
+  document.addEventListener('touchmove', function (e) { e.preventDefault(); }, false);
+
+  function avisos() {
+    var t = '';
+    if (falhas > 3) { t = 'Sem conexão com o painel'; }
+    else if (ligada && video.paused) { t = 'Toque na tela para ela não apagar'; }
+    $('aviso').innerHTML = t;
+    $('aviso').style.display = t ? 'block' : 'none';
+    $('preto').style.display = ligada ? 'none' : 'block';
+  }
+
+  // ---- tela: carrega escondida e só troca quando estiver pronta (sem piscar)
+  function trocarTela(v) {
+    var id = v + window.innerWidth + 'x' + window.innerHeight;
+    if (id === versao || id === carregando) { return; }
+    carregando = id;
+    fundo.onload = function () {
+      var velha = frente;
+      fundo.style.visibility = 'visible'; velha.style.visibility = 'hidden';
+      frente = fundo; fundo = velha; versao = id; carregando = '';
+    };
+    fundo.onerror = function () { carregando = ''; };
+    fundo.src = url('tela.jpg', '&v=' + v);
+  }
+
+  // ---- radar: os quadros ficam empilhados por cima da tela e aparecem um por vez
+  function trocarRadar(r) {
+    var id = r ? [r.k, r.x, r.y, r.w, r.h, r.n].join() : '', caixa = $('radar'), i, img;
+    if (id === radarId) { return; }
+    radarId = id; radar = r; quadros = []; quadro = 0;
+    caixa.innerHTML = '';
+    if (!r) { return; }
+    caixa.style.left = r.x + 'px'; caixa.style.top = r.y + 'px';
+    caixa.style.width = r.w + 'px'; caixa.style.height = r.h + 'px';
+    for (i = 0; i < r.n; i++) {
+      img = document.createElement('img');
+      img.src = url('radar.jpg', '&i=' + i + '&k=' + r.k);
+      caixa.appendChild(img); quadros.push(img);
+    }
+  }
+  function animar() {
+    var n = quadros.length, espera = 500, i, prontos = n > 1;
+    for (i = 0; i < n; i++) { if (!quadros[i].complete || !quadros[i].naturalWidth) { prontos = false; } }
+    if (prontos && ligada) {
+      quadros[quadro].style.visibility = 'hidden';
+      quadro = (quadro + 1) % n;
+      quadros[quadro].style.visibility = 'visible';
+      espera = radar.ms * (quadro === n - 1 ? 4 : 1);
+    }
+    setTimeout(animar, espera);
+  }
+
+  function perguntar() {
+    var x = new XMLHttpRequest(), feito = false;
+    function fim(ok) {
+      if (feito) { return; }
+      feito = true; falhas = ok ? 0 : falhas + 1;
+      segurar(); avisos(); setTimeout(perguntar, ok ? 2000 : 5000);
+    }
+    x.open('GET', url('estado', '&t=' + new Date().getTime()), true);
+    x.timeout = 20000;
+    x.ontimeout = x.onerror = function () { fim(false); };
+    x.onload = function () {
+      var r;
+      try { r = JSON.parse(x.responseText); } catch (e) { fim(false); return; }
+      ligada = r.ligada;
+      if (ligada && r.v) { trocarTela(r.v); trocarRadar(r.radar); }
+      fim(true);
+    };
+    x.send();
+  }
+  perguntar(); animar();
+}());
+</script>
+</body>
+</html>

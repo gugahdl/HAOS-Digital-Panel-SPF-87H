@@ -9,6 +9,7 @@
     última imagem a cada `keepalive` s ou assim que houver uma nova.
   * Web: painel "Painel do quarto" no menu do HA (Ingress) para editar o
     conteúdo dos blocos, com prévia. Salva em /data/layout.json.
+  * Tablet: a mesma tela numa página para o navegador do iPad (tablet.py).
 """
 import copy
 import ctypes.util
@@ -33,6 +34,7 @@ import websocket
 
 import radar
 import render
+import tablet
 
 OPTIONS_FILE = "/data/options.json"
 LAYOUT_FILE = "/data/layout.json"
@@ -793,6 +795,7 @@ class Settings:
         self._o = normalize(_read_json(LAYOUT_FILE) or {}, DEFAULTS)
         addon = _read_json(OPTIONS_FILE) or {}
         self.keepalive = int(addon.get("keepalive", 5))
+        self.tablet_key = str(addon.get("chave_tablet") or "").strip()
 
     def get(self):
         with self._lock:
@@ -1807,6 +1810,7 @@ class Dashboard(threading.Thread):
         self.page = 0
         self.anim = None              # {"upright", "data", "box", "n", "orientation", "frame_ms"}
         self.anim_idx = None          # quadro do radar que está na tela agora
+        self.snapshot = None          # (nº do desenho, dados, tela ligada?) para a página do tablet
 
     def coll(self, i):
         if i not in self.collectors:
@@ -1961,6 +1965,7 @@ class Dashboard(threading.Thread):
                 log(f"Tela {'ligada' if screen_on else 'DESLIGADA'}, brilho {shown}")
                 self._last_display = (bri, screen_on)
             self.renders = getattr(self, "renders", 0) + 1
+            self.snapshot = (self.renders, data, screen_on)
             if self.renders % 50 == 0:
                 log(f"{self.renders} redesenhos até agora "
                     f"(último levou {(time.monotonic() - started) * 1000:.0f} ms)")
@@ -2294,6 +2299,7 @@ def main():
     Watcher(settings, cache, dash).start()
     RadarAnimator(store, dash).start()
     Web(store, settings, ha).start()
+    tablet.TabletWeb(dash, to_jpeg, settings.tablet_key, log).start()
     while True:
         time.sleep(3600)
 

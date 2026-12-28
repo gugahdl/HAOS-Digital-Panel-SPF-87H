@@ -514,8 +514,9 @@ def draw_agenda(draw, box, events, now):
     if not events:
         draw.text((x0 + 18, y0 + 50), "Nada nos próximos dias", font=font(19), fill=DIM)
         return
-    cols = 2 if x1 - x0 > 600 else 1
     rows = max(1, (y1 - y0 - 36) // 26)
+    # cartão bem alto (tablet em pé) em que tudo cabe numa coluna: usa a largura toda
+    cols = 2 if x1 - x0 > 600 and not (rows >= 12 and len(events) <= rows) else 1
     col_w = (x1 - x0 - 32 - 8 * (cols - 1)) // cols
     # coluna do horário: 132 px como antes; em cartão estreito, só o necessário
     when_w = 132 if col_w >= 300 else min(132, 10 + max(
@@ -547,8 +548,9 @@ def draw_todos(draw, box, items, now):
     if not items:
         draw.text((x0 + 18, y0 + 50), "Nenhuma tarefa pendente", font=font(19), fill=DIM)
         return
-    cols = 2 if x1 - x0 > 600 else 1
     rows = max(1, (y1 - y0 - 36) // 26)
+    # cartão bem alto (tablet em pé) em que tudo cabe numa coluna: usa a largura toda
+    cols = 2 if x1 - x0 > 600 and not (rows >= 12 and len(items) <= rows) else 1
     col_w = (x1 - x0 - 32 - 8 * (cols - 1)) // cols
     f_txt, f_due = font(17, "cond"), font(15, "condbold")
     for i, it in enumerate(items[:cols * rows]):
@@ -1764,11 +1766,11 @@ def agenda_view(data, t=None):
     return ("todo", "calendar")[i], (i, 2)
 
 
-def render(data, portrait=False):
+def render(data, portrait=False, size=None):
     """Desenha a tela em pé (800x480 paisagem ou 480x800 retrato). A rotação para o
-    painel físico (sempre 800x480) é feita por quem chama."""
+    painel físico (sempre 800x480) é feita por quem chama. `size` = outro tamanho (tablet)."""
     now = data.get("now") or datetime.now()
-    size = (H, W) if portrait else (W, H)
+    size = size or ((H, W) if portrait else (W, H))
     img = Image.new("RGB", size, BG)
     rows = effective_rows(data.get("layout"), portrait)
     data["_banners"] = banners_of(data)               # queda de rede / avisos temporários
