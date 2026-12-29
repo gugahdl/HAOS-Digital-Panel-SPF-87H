@@ -1257,6 +1257,10 @@ NET_YELLOW = (255, 196, 0)
 ICON_CITY = 0xF0146          # city (COR.Rio)
 # cor de cada nível do COR.Rio, de 1 (normal) a 5
 LEVEL_COLORS = [GREEN, (242, 201, 76), (255, 140, 40), RED, (180, 110, 240)]
+ICON_AIR = 0xF0D43          # air-filter
+# qualidade do ar de 1 (ótima) a 5 (péssima): cor da bolinha
+AIR_COLORS = [GREEN, (168, 212, 88), (242, 201, 76), (255, 140, 40), RED]
+AIR_WORDS = ["ótima", "boa", "regular", "ruim", "péssima"]
 NOTICES_H = 40               # altura da faixa Avisos
 
 
@@ -1284,9 +1288,10 @@ def with_notices(rows):
 
 
 def strip_slots(data, info_pages=1):
-    """Faixa sem aviso urgente: notificações/atualizações do HA e o COR.Rio revezando com as
-    informações paradas (que entram com uma vez por página: `info_pages`), para nenhum item ficar de fora."""
-    out = list(data.get("ha_notices") or []) + (["cor"] if data.get("cor_rio") else [])
+    """Faixa sem aviso urgente: notificações/atualizações do HA, o COR.Rio e o ar revezando com
+    as informações paradas (uma vez por página: `info_pages`), para nenhum item ficar de fora."""
+    out = (list(data.get("ha_notices") or []) + (["cor"] if data.get("cor_rio") else [])
+           + (["air"] if data.get("air") else []))
     return out + ([("info", i) for i in range(info_pages)] if out and data.get("info") else [])
 
 
@@ -1305,6 +1310,8 @@ def draw_notices(draw, box, data, now):
             draw_info(draw, box, info, data, slots[k][1])
         elif slots[k] == "cor":
             draw_cor(draw, box, data["cor_rio"], page=(k, n) if n > 1 else None)
+        elif slots[k] == "air":
+            draw_air(draw, box, data["air"], page=(k, n) if n > 1 else None)
         else:
             draw_banner(draw, box, slots[k], now, page=(k, n) if n > 1 else None)
     else:
@@ -1313,33 +1320,63 @@ def draw_notices(draw, box, data, now):
 
 def draw_cor(draw, box, levels, page=None):
     """COR.Rio: estágio da cidade e nível de calor (1 a 5), cada um com a bolinha na cor do nível."""
+    _draw_levels(draw, box, ICON_CITY, "COR.Rio",
+                 [(name, str(n), "de 5", LEVEL_COLORS[n - 1]) for name, n in levels], page)
+
+
+def draw_air(draw, box, air, page=None):
+    """Ar: eCO₂ em ppm e índice de qualidade (1 a 5), com a bolinha na cor do nível."""
+    items = []
+    if air.get("eco2"):
+        ppm, lvl = air["eco2"]
+        items.append(("eCO₂", num(ppm), "ppm", AIR_COLORS[lvl - 1]))
+    if air.get("aqi"):
+        lvl = air["aqi"]
+        items.append(("Qualidade", str(lvl), AIR_WORDS[lvl - 1], AIR_COLORS[lvl - 1]))
+    _draw_levels(draw, box, ICON_AIR, "", items, page)
+
+
+def _draw_levels(draw, box, icon, title_txt, items, page=None):
+    """Faixa com título (opcional) e itens (nome, valor, complemento, cor da bolinha). Apertado, sai
+    primeiro o título, depois os complementos ("ppm", "regular"), do último para o primeiro."""
     x0, y0, x1, y1 = box
     card(draw, *box)
     cy = (y0 + y1) // 2
-    x, right, gap = x0 + 14, x1 - 14, 22
+    x, right, gap = x0 + 14, x1 - 14, 22 if title_txt else 16
     if page:
         right -= _dots(draw, page, right, cy) + 10
     fi, fn, fb = font(19, "icon"), font(16, "cond"), font(18, "bold")
-    draw.text((x, cy + 1), chr(ICON_CITY), font=fi, fill=ACCENT, anchor="lm")
-    x += draw.textlength(chr(ICON_CITY), font=fi) + 6
-    # (texto, fonte, cor, espaço depois); a bolinha ocupa 18 px antes do nome
-    parts = [[(name, fn, MUTED, 6), (str(n), fb, LEVEL_COLORS[n - 1], 5), ("de 5", fn, MUTED, 0)]
-             for name, n in levels]
-    widths = [18 + sum(draw.textlength(t, font=f) + g for t, f, _, g in p) for p in parts]
-    title = draw.textlength("COR.Rio", font=fn)
-    if x + title + sum(widths) + gap * len(widths) <= right:      # faixa estreita: só o ícone
-        draw.text((x, cy), "COR.Rio", font=fn, fill=TEXT, anchor="lm")
+    draw.text((x, cy + 1), chr(icon), font=fi, fill=ACCENT, anchor="lm")
+    x += draw.textlength(chr(icon), font=fi) + 6
+
+    def width(p):                             # a bolinha ocupa 18 px antes do nome
+        return 18 + sum(draw.textlength(t, font=f) + g for t, f, _, g in p)
+    # (texto, fonte, cor, espaço depois)
+    parts = [[(name, fn, MUTED, 6), (val, fb, color, 5), (extra, fn, MUTED, 0)]
+             for name, val, extra, color in items]
+    title = draw.textlength(title_txt, font=fn)
+    line = bool(title_txt)                    # traço antes do primeiro item
+    if title_txt and x + title + sum(width(p) + gap for p in parts) <= right:
+        draw.text((x, cy), title_txt, font=fn, fill=TEXT, anchor="lm")
         x += title
-    for p, w in zip(parts, widths):
-        sx = x + gap / 2
-        draw.line([(sx, cy - 9), (sx, cy + 9)], fill=_mix(CARD, MUTED, 0.35), width=1)
+    elif not title_txt or x + sum(width(p) + gap for p in parts) > right:
+        line = False
+        x += 4 - gap
+        for k in range(len(parts) - 1, -1, -1):
+            if x + sum(width(p) + gap for p in parts) <= right:
+                break
+            parts[k] = parts[k][:2]
+    for i, p in enumerate(parts):
+        if i or line:
+            sx = x + gap / 2
+            draw.line([(sx, cy - 9), (sx, cy + 9)], fill=_mix(CARD, MUTED, 0.35), width=1)
         x += gap
         draw.ellipse([x, cy - 6, x + 12, cy + 6], fill=p[1][2])
         tx = x + 18
         for t, f, c, g in p:
             draw.text((tx, cy), t, font=f, fill=c, anchor="lm")
             tx += draw.textlength(t, font=f) + g
-        x += w
+        x += width(p)
 
 
 def draw_banner(draw, box, b, now, more=0, page=None):

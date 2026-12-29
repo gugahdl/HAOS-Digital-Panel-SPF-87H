@@ -1,5 +1,12 @@
 # Mudanças
 
+## 0.29.0 — 29/12/2026
+
+- **Qualidade do ar na faixa Avisos:** eCO₂ (ppm) e índice de qualidade do ar (1 a 5), cada um com
+  a bolinha na cor do nível, revezam com o COR.Rio e as informações paradas. Escolha os sensores no
+  editor, card "Faixa de avisos" → "Qualidade do ar" (feito para o ENS160 do ESPHome). Sem leitura
+  válida, ou com o 0 que o sensor às vezes manda, o item some da faixa em vez de mostrar errado.
+
 ## 0.28.0 — 24/12/2026
 
 - **COR.Rio na faixa Avisos:** o estágio da cidade e o nível de calor (1 a 5), cada um com a cor do

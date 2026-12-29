@@ -346,6 +346,17 @@
     </div>
     <p class="hint">Reveza com as informações paradas, no tempo de "Segundos de cada na faixa". Os
       sensores precisam existir no HA. Sem leitura válida, sai da roda.</p>
+    <h3 class="sub">Qualidade do ar</h3>
+    <div class="grid3">
+      <label class="f"><span>eCO₂ (ppm)</span>
+        <input type="text" id="air_eco2" data-dom="sensor" placeholder="sensor.quarto_eco2">
+        <div class="ent-info"></div></label>
+      <label class="f"><span>Índice de qualidade (1 a 5)</span>
+        <input type="text" id="air_aqi" data-dom="sensor" placeholder="sensor.quarto_air_quality_index">
+        <div class="ent-info"></div></label>
+    </div>
+    <p class="hint">Preencheu, entra na roda da faixa, no mesmo tempo dos outros. A bolinha vai do verde
+      (ótimo) ao vermelho (péssimo). Vazio ou sem leitura válida, não aparece.</p>
     <h3 class="sub">Queda de rede</h3>
     <div class="grid3">
       <label class="f"><span>Entidade que indica a rede (vazio = desligado)</span>
@@ -928,6 +939,9 @@ function fillGlobal(cfg) {
   $("#cr_enabled").checked = !!cr.enabled;
   $("#cr_stage").value = cr.stage;
   $("#cr_heat").value = cr.heat;
+  const air = cfg.air || {};
+  $("#air_eco2").value = air.eco2 || "";
+  $("#air_aqi").value = air.aqi || "";
   const hn = { notifications: true, updates: true, ignore: [], rotate_s: 8, notif_per_min: 2,
                notif_minutes: 5, ...(cfg.ha_notices || {}) };
   $("#hn_per_min").value = hn.notif_per_min;
@@ -958,6 +972,7 @@ function readGlobal() {
                    ignore: $("#hn_ignore").value.split(",").map(x => x.trim()).filter(Boolean) };
   g.cor_rio = { enabled: $("#cr_enabled").checked, stage: $("#cr_stage").value.trim(),
                 heat: $("#cr_heat").value.trim() };
+  g.air = { eco2: $("#air_eco2").value.trim(), aqi: $("#air_aqi").value.trim() };
   g.info_items = $$("#info_items .sens-row").map(r => ({ name: $('[data-sf="name"]', r).value.trim(),
                                                          entity: $('[data-sf="entity"]', r).value.trim() }))
     .filter(x => x.entity);

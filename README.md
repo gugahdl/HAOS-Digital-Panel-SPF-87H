@@ -33,6 +33,7 @@ USB no modo *Mini Monitor*, num painel de parede.
 - **Faixa de avisos fixa:**
   - sem aviso, mostra informações gerais (ex.: nascer e pôr do sol);
   - opcional: estágio da cidade e nível de calor do COR.Rio, revezando com essas informações;
+  - opcional: eCO₂ e índice de qualidade do ar (ex.: ENS160), com a cor do nível;
   - quando chega um aviso, ele entra por cima, piscando a cada 1 s, com ícone, título, mensagem e
     uma barrinha do tempo que falta;
   - a queda de internet aparece em amarelo;
@@ -167,6 +168,7 @@ USB in *Mini Monitor* mode, into a wall panel.
 - **Fixed notice strip:**
   - with no notice, it shows general info (e.g. sunrise and sunset);
   - optional: Rio de Janeiro's COR.Rio city stage and heat level, alternating with that info;
+  - optional: eCO₂ and air quality index (e.g. ENS160), coloured by level;
   - when a notice arrives it takes over the strip, blinking every second, with an icon, title,
     message and a time-left bar;
   - internet outages show in yellow.

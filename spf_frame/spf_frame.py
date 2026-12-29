@@ -13,6 +13,7 @@
 import copy
 import ctypes.util
 import json
+import math
 import random
 import os
 import re
@@ -349,6 +350,9 @@ DEFAULTS["ha_notices"] = dict(DEFAULT_HA_NOTICES)
 DEFAULT_COR_RIO = {"enabled": False, "stage": "sensor.cor_rio_estagio",
                    "heat": "sensor.cor_rio_nivel_de_calor"}
 DEFAULTS["cor_rio"] = dict(DEFAULT_COR_RIO)
+# ar do ambiente (ex.: ENS160): eCO2 em ppm e índice de 1 a 5, revezando na faixa
+DEFAULTS["air"] = {"eco2": "", "aqi": ""}
+ECO2_LIMITS = (600, 800, 1000, 1500)     # ppm até onde vai cada nível: 1, 2, 3 e 4 (acima: 5)
 MAX_HA_NOTIFS = 5
 UPDATES_EVERY = 300                  # procura entidades update.* novas a cada 5 min
 
@@ -494,6 +498,23 @@ def cor_levels(stage, heat):
             continue
         if v in (1, 2, 3, 4, 5):
             out.append((name, int(v)))
+    return out
+
+
+def air_view(eco2, aqi):
+    """Estados do sensor de ar → {"eco2": (ppm, nível 1-5), "aqi": 1-5}. Leitura inválida fica de
+    fora, inclusive 0 (o ENS160 às vezes manda 0; o eCO2 real começa em 400)."""
+    def val(st):
+        try:
+            v = float((st or {}).get("state"))
+        except (TypeError, ValueError):
+            return None
+        return v if math.isfinite(v) and v > 0 else None
+    out, ppm, idx = {}, val(eco2), val(aqi)
+    if ppm is not None:
+        out["eco2"] = (ppm, 1 + sum(ppm > lim for lim in ECO2_LIMITS))
+    if idx in (1, 2, 3, 4, 5):
+        out["aqi"] = int(idx)
     return out
 
 
@@ -691,6 +712,10 @@ def normalize(raw, base):
             cr["enabled"] = bool(rc["enabled"])
         cr.update({k: s(rc[k]) for k in ("stage", "heat") if k in rc})
         o["cor_rio"] = cr
+    if isinstance(raw.get("air"), dict):
+        air = dict(o.get("air") or DEFAULTS["air"])
+        air.update({k: s(raw["air"][k]) for k in ("eco2", "aqi") if k in raw["air"]})
+        o["air"] = air
     if isinstance(raw.get("info_items"), list):
         o["info_items"] = [{"name": s(x.get("name")), "entity": s(x.get("entity"))}
                            for x in raw["info_items"]
@@ -1025,6 +1050,7 @@ def watched_entities(o, people_ids, todo_ids=(), update_ids=()):
         cr = o.get("cor_rio") or {}
         if cr.get("enabled"):
             ids |= {cr.get("stage"), cr.get("heat")}
+        ids |= set((o.get("air") or {}).values())
     vs = o.get("verse") or {}
     if vs.get("enabled") and vs.get("with", "energy") in blocks:
         ids.add(vs.get("entity"))
@@ -1535,15 +1561,16 @@ class Collector:
                                                 or INFO_ICONS.get(it["domain"]))
                 if it.get("device_class") in render.PRESSURE_CLASSES:
                     it["trend"] = self._trend(it)
+            def opt_state(eid):
+                try:
+                    return ha.state(eid) if eid else None
+                except urllib.error.HTTPError:          # id malformado
+                    return None
             cr = o.get("cor_rio") or {}
             if cr.get("enabled"):
-                states = []
-                for eid in (cr.get("stage"), cr.get("heat")):
-                    try:
-                        states.append(ha.state(eid) if eid else None)
-                    except urllib.error.HTTPError:      # id malformado
-                        states.append(None)
-                data["cor_rio"] = cor_levels(*states)
+                data["cor_rio"] = cor_levels(opt_state(cr.get("stage")), opt_state(cr.get("heat")))
+            air = o.get("air") or {}
+            data["air"] = air_view(opt_state(air.get("eco2")), opt_state(air.get("aqi")))
         if "radar" in blocks:
             cfg = self._radar_cfg(o)
             data["radar"] = {"cfg": cfg, "idx": None, "error": RADAR.error or (
